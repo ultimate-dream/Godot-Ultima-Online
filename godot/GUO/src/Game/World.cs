@@ -29,6 +29,34 @@ namespace GUO.Game
         private readonly EffectManager _effectManager;
         private readonly List<uint> _toRemove = new List<uint>();
         private uint _timeToDelete;
+        private uint _fixtureRenewed;
+        private uint _lastPerspective;
+        internal bool ReceivingFixtures { get; private set; }
+
+        private void UpdateFixtureView()
+        {
+            var socket = NetClient.Socket;
+            bool connected = socket.IsConnected;
+#if DEBUG
+            connected |= Host.UohdShot.CheckingFlight;
+#endif
+            if (!connected || !socket.HasMovementPolicy)
+            {
+                ReceivingFixtures = false;
+                return;
+            }
+
+            bool wanted = Renderer.Uohd.WorldView.Mode(ProfileManager.CurrentProfile) == Renderer.Uohd.WorldProjection.Perspective || Player.Flight.Active;
+            if (wanted) _lastPerspective = Time.Ticks;
+            // A brief landing or camera switch should not flush the town.
+            else if (ReceivingFixtures && unchecked(Time.Ticks - _lastPerspective) < 30000) wanted = true;
+            if (wanted != ReceivingFixtures || (wanted && unchecked(Time.Ticks - _fixtureRenewed) >= 5000))
+            {
+                socket.Send_EmoteAction(wanted ? Uohd.Movement.FixtureWire.Cache : Uohd.Movement.FixtureWire.Unsubscribe);
+                ReceivingFixtures = wanted;
+                _fixtureRenewed = Time.Ticks;
+            }
+        }
 
         public World()
         {
@@ -49,6 +77,7 @@ namespace GUO.Game
             DelayedObjectClickManager = new DelayedObjectClickManager(this);
             BoatMovingManager = new BoatMovingManager(this);
             Ships = new UltimateShipManager(this);
+            Bodies = new Physics.BodySimulation(this);
             RoofPeeling = new Occlusion.RoomPeeling(this);
             NameOverHeadManager = new NameOverHeadManager(this);
             Macros = new MacroManager(this);
@@ -127,6 +156,7 @@ namespace GUO.Game
 
         // PORT DEVIATION (GUO): shared 0xBF/0x0087 subtile ship manager.
         internal UltimateShipManager Ships { get; }
+        internal Physics.BodySimulation Bodies { get; }
 
         public NameOverHeadManager NameOverHeadManager { get; }
 
@@ -194,6 +224,7 @@ namespace GUO.Game
             {
                 if (MapIndex != value)
                 {
+                    Bodies.Clear();
                     InternalMapChangeClear(true);
 
                     if (value < 0 && Map != null)
@@ -343,6 +374,8 @@ namespace GUO.Game
             Journal.UpdateTranslation(IgnoreManager.IgnoredCharsList);
             if (Player != null)
             {
+                Bodies.Update();
+                UpdateFixtureView();
                 if (SerialHelper.IsValid(ObjectToRemove))
                 {
                     Item rem = Items.Get(ObjectToRemove);
@@ -451,7 +484,9 @@ namespace GUO.Game
                 {
                     item.Update();
 
-                    if (do_delete && !item.IsDestroyed && item.OnGround && item.Distance > itemRange
+                    if (item.DistantFixture) item.DistantFixture = ReceivingFixtures && item.OnGround;
+                    int keep = item.DistantFixture ? Uohd.Movement.FixtureWire.CacheRadius + 12 : itemRange;
+                    if (do_delete && !item.IsDestroyed && item.OnGround && item.Distance > keep
                         && !(extended && !item.IsMulti && item.ItemData.IsLight
                             && item.Distance <= itemRange + Constants.LIGHT_RANGE_MARGIN))
                     {
@@ -875,9 +910,12 @@ namespace GUO.Game
 
         public void Clear()
         {
+            if (ReceivingFixtures && NetClient.Socket.IsConnected) NetClient.Socket.Send_EmoteAction(Uohd.Movement.FixtureWire.Unsubscribe);
+            ReceivingFixtures = false;
             ClearRooms();
             BoatMovingManager.Clear();
             Ships.Clear();
+            Bodies.Clear();
             ShardClock = default; // PORT DEVIATION (GUO): ADR-0048; clock never crosses logout.
             CelestialClock = default;
             Scripts.Stop("Logged out");

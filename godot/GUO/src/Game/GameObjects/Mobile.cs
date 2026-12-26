@@ -268,13 +268,14 @@ namespace GUO.Game.GameObjects
             }
             UpdateDance();
 
-            if (_lastAnimationIdleDelay < Time.Ticks)
+            if (!Flight.Active && _lastAnimationIdleDelay < Time.Ticks)
             {
                 SetIdleAnimation();
             }
 
             ProcessAnimation(true);
             UpdateJump();
+            UpdateFlight(true);
         }
 
         internal sbyte SubTileX { get; private set; }
@@ -302,7 +303,7 @@ namespace GUO.Game.GameObjects
         // pose, independent of the local player's preferred request size.
         internal void ApplyRemotePose(in RemotePose target, bool run, bool incoming, bool initial)
         {
-            if (ReceiveJumpStep(target.X, target.Y, target.Z, target.SubX, target.SubY, target.Facing)) return;
+            if (Flight.Active || ReceiveJumpStep(target.X, target.Y, target.Z, target.SubX, target.SubY, target.Facing)) return;
             var from = new RemotePose(X, Y, Z, SubTileX, SubTileY, FineFacing);
             if (Steps.Count != 0)
             {
@@ -646,6 +647,7 @@ namespace GUO.Game.GameObjects
         public override void ProcessAnimation(bool evalutate = false)
         {
             ProcessSteps(out var dir, evalutate);
+            if (Flight.Active && !Flight.Flapping && !FlightStrike) { AnimIndex = 0; return; }
             ProcessFootstepsSound();
 
             if (LastAnimationChangeTime >= Time.Ticks || NoIterateAnimIndex())

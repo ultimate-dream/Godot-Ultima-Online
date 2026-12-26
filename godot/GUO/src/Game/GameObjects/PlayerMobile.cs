@@ -607,6 +607,8 @@ namespace GUO.Game.GameObjects
 
             sbyte oldZ = z;
             ushort walkTime = (ushort)MovementSpeed.TurnDelay;
+            int fromX = x, fromY = y;
+            sbyte fromSubX = subX, fromSubY = subY;
             byte fineStep = dance ? danceDistance : UohdMovement.StepSize(UsesSubTileMovement, wholeTile, Input.Keyboard.Alt);
             byte facing = dance ? danceFacing : (UsesSubTileMovement || backward) && manualFacing < 16
                 ? manualFacing : UohdMovement.FineDirection(direction);
@@ -804,6 +806,8 @@ namespace GUO.Game.GameObjects
 
 
             if (!dance) StopDance();
+            if (usesUohd && (x != fromX || y != fromY || subX != fromSubX || subY != fromSubY))
+                World.Bodies.OnLocalStep(x, y, z, subX, subY, facing, run);
             var request = backward ? direction | (Direction)Uohd.Movement.MovementPolicyWire.Backpedal : direction;
             NetClient.Socket.Send_WalkRequest(request, Walker.WalkSequence, run, Walker.FastWalkStack.GetValue(), fineStep, facing);
 

@@ -19,8 +19,12 @@ namespace GUO.Game.GameObjects
         private bool _jumpRecovering;
 
         internal byte JumpFacing => _jump.Facing;
-        internal bool JumpBlocksMovement => _jumpRequest != null || IsJumping && !_jumpRecovering;
-        private bool CanJump => IsHuman && !IsDead && (!IsMounted || IsOnJumpingMount) && !IsFlying && !IsParalyzed &&
+        internal bool JumpBlocksMovement => Flight.Active || _jumpRequest != null || IsJumping && !_jumpRecovering;
+        internal bool WearingAngelWings => FlightWire.CanWearWings(Graphic) &&
+            FindItemByLayer(Layer.Cloak)?.Graphic == FlightWire.AngelWingGraphic;
+        private bool CanTakeOff => NetClient.Socket.ServerAllowsFlight && (FlightWire.HasWings(Graphic) || WearingAngelWings) &&
+            !IsMounted && !World.Ships.Piloting;
+        private bool CanJump => (IsHuman || CanTakeOff) && !IsDead && (!IsMounted || IsOnJumpingMount) && !IsFlying && !IsParalyzed &&
             !IsDrivingBoat && World.Ships.Find(this)?.State.Pilot != Serial;
 
         // Jump eligibility is independent of the mount's available animation clips.
@@ -67,7 +71,7 @@ namespace GUO.Game.GameObjects
                 CharacterJump.TileDistance;
             int startX = Steps.Count == 0 ? X : Steps.Back().X;
             int startY = Steps.Count == 0 ? Y : Steps.Back().Y;
-            if (targetX >= 0 && (Math.Abs(targetX - startX) > reach || Math.Abs(targetY - startY) > reach))
+            if (!CanTakeOff && targetX >= 0 && (Math.Abs(targetX - startX) > reach || Math.Abs(targetY - startY) > reach))
             {
                 GameActions.Print(World, $"Choose a landing tile within {reach} tiles.");
                 return true;
@@ -86,7 +90,7 @@ namespace GUO.Game.GameObjects
                 ClearJump();
             StopDance();
             _jumpRequested = Time.Ticks;
-            _jumpRequest = targetX >= 0 ? JumpWire.Request(targetX, targetY) : JumpWire.Request(moving);
+            _jumpRequest = CanTakeOff ? FlightWire.Takeoff : targetX >= 0 ? JumpWire.Request(targetX, targetY) : JumpWire.Request(moving);
             _jumpRequestSent = false;
             SendPendingJump(player);
             return true;
@@ -95,7 +99,7 @@ namespace GUO.Game.GameObjects
         private void SendPendingJump(PlayerMobile player)
         {
             if (_jumpRequest == null) return;
-            if (!CanJump || IsInWater || !Connected)
+            if (!CanJump || _jumpRequest == FlightWire.Takeoff && !CanTakeOff || IsInWater || !Connected)
             {
                 _jumpRequest = null;
             }
@@ -118,7 +122,7 @@ namespace GUO.Game.GameObjects
             if (jump.Ticks == 0)
             {
                 if (this is PlayerMobile && _jumpRequest != null)
-                    GameActions.Print(World, "You cannot jump there.");
+                    GameActions.Print(World, _jumpRequest == FlightWire.Takeoff ? "You cannot take off here." : "You cannot jump there.");
                 ClearJump();
                 return;
             }

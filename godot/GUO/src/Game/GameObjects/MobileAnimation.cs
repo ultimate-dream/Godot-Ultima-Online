@@ -538,6 +538,21 @@ namespace GUO.Game.GameObjects
                 return 0;
             }
 
+            if (mobile.Flight.Active)
+            {
+                // Human bodies use their standing clip under the wing and banking pose.
+                if (mobile.WearingAngelWings) return 4;
+                if (mobile.FlightStrike && animations.AnimationExists(graphic, 21))
+                    return 21;
+                byte flying = mobile.IsGargoyle ? (byte)(mobile.Flight.Flapping ? 63 : 62) : (byte)19;
+                if (animations.AnimationExists(graphic, flying))
+                    return flying;
+                // Birds and UOP bodies can store their wing beat in the run group.
+                byte run = (animations.GetAnimFlags(graphic) & AnimationFlags.UseUopAnimation) != 0 ? (byte)24 : (byte)1;
+                if (animations.AnimationExists(graphic, run))
+                    return run;
+            }
+
             AnimationGroupsType originalType = animations.GetAnimType(graphic);
             animations.ConvertBodyIfNeeded(ref graphic, isParent);
             AnimationGroupsType type = animations.GetAnimType(graphic);

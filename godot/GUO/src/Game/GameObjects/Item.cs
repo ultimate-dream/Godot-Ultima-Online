@@ -12,6 +12,7 @@ namespace GUO.Game.GameObjects
 {
     internal partial class Item : Entity
     {
+        internal bool DistantFixture;
         //private static readonly QueuedPool<Item> _pool = new QueuedPool<Item>(
         //    Constants.PREDICTABLE_CHUNKS * 3,
         //    i =>

@@ -28,6 +28,7 @@ using MoveAckFields = Uohd.Movement.MoveAckFields;
 using MoveRejectFields = Uohd.Movement.MoveRejectFields;
 using PacketDirection = Uohd.Movement.PacketDirection;
 using PlayerUpdateFields = Uohd.Movement.PlayerUpdateFields;
+using FixtureWire = Uohd.Movement.FixtureWire;
 using WorldObjectFields = Uohd.Movement.WorldObjectFields;
 
 namespace GUO.Network
@@ -378,6 +379,7 @@ namespace GUO.Network
             Handler.Add(0x85, ReceiveLoginRejection);
             Handler.Add(0x53, ReceiveLoginRejection);
             Handler.Add(0xFD, LoginDelay);
+            Handler.Add(0xFE, BodyState);
         }
 
         public static void SendMegaClilocRequests(World world)
@@ -4288,6 +4290,8 @@ namespace GUO.Network
             //NetClient.Socket.Send(new PAssistVersion(clientVersionBuffer, version));
         }
 
+        private static readonly WorldObjectFields[] _fixtureRecords = new WorldObjectFields[FixtureWire.MaxRecords];
+
         private static void ExtendedCommand(World world, ref StackDataReader p)
         {
             ushort cmd = p.ReadUInt16BE();
@@ -4358,6 +4362,46 @@ namespace GUO.Network
                     world.Party.ParsePacket(ref p);
 
                     break;
+
+                case FixtureWire.Subcommand:
+                {
+                    if (!world.InGame || !world.ReceivingFixtures) break;
+                    using var payload = ClassicWireFrame.Of(p, p.Position, p.Remaining);
+                    int fixtureCount = FixtureWire.Decode(payload.Data, payload.Offset, payload.Length, world.MapIndex, _fixtureRecords);
+                    for (int i = 0; i < fixtureCount; i++)
+                    {
+                        ref readonly var f = ref _fixtureRecords[i];
+                        var existing = world.Items.Get(f.Serial);
+                        if (f.Graphic == 0)
+                        {
+                            if (existing is { DistantFixture: true, OnGround: true })
+                                world.RemoveItem(f.Serial);
+                            continue;
+                        }
+
+                        // A normal inventory/equipment update always has priority.
+                        if (f.X >= Client.Game.UO.FileManager.Maps.MapBlocksSize[world.MapIndex, 0] * 8 || f.Y >= Client.Game.UO.FileManager.Maps.MapBlocksSize[world.MapIndex, 1] * 8 ||
+                            existing is { OnGround: false } ||
+                            (Client.Game.UO.GameCursor.ItemHold.Enabled && Client.Game.UO.GameCursor.ItemHold.Serial == f.Serial))
+                            continue;
+                        ApplyWorldObject(world, f, false);
+                        if (world.Items.Get(f.Serial) is Item fixture) fixture.DistantFixture = true;
+                    }
+                    break;
+                }
+
+                case Uohd.Physics.FlightWire.Subcommand:
+                {
+                    if (!NetClient.Socket.ServerAllowsFlight || p.Remaining != Uohd.Physics.FlightWire.PayloadLength)
+                        break;
+                    using var payload = ClassicWireFrame.Of(p, p.Position, p.Remaining);
+                    if (Uohd.Physics.FlightWire.TryDecode(payload.Data, payload.Offset, payload.Length, out uint flyerId, out var flight) &&
+                        world.Mobiles.TryGetValue(flyerId, out Mobile flyer))
+                    {
+                        flyer.ReceiveFlight(flight);
+                    }
+                    break;
+                }
 
                 case Uohd.BedPose.BedWire.Subcommand:
                 {
@@ -6011,7 +6055,8 @@ namespace GUO.Network
                     f.Type,
                     f.HighSeasWord,
                     f.SubX,
-                    f.SubY
+                    f.SubY,
+                    f.Facing
                 );
 
                 if (f.Graphic == 0x2006 && ProfileManager.CurrentProfile.AutoOpenCorpses)
@@ -6318,6 +6363,17 @@ namespace GUO.Network
             if (scene != null)
             {
                 scene.ReceiveCharacterList(ref p);
+            }
+        }
+
+        // uohd 0xFE: authoritative state of a physics body (see Physics/BodyWire.cs).
+        private static void BodyState(World world, ref StackDataReader p)
+        {
+            if (!world.InGame || p.Length != Uohd.Physics.BodyWire.Length) return;
+            using var packet = ClassicWireFrame.Of(p);
+            if (Uohd.Physics.BodyWire.TryDecode(packet.Data, packet.Offset, packet.Length, out uint serial, out var state))
+            {
+                world.Bodies.Receive(serial, state);
             }
         }
 
@@ -6637,6 +6693,9 @@ namespace GUO.Network
                 item.Y = y;
                 item.Z = z;
                 item.SetSubPosition(subX, subY);
+                if (!item.InMotion)
+                    item.RestYaw = fineFacing < 16 ? Uohd.Physics.SpherePhysics.YawOfFineFacing(fineFacing) *
+                        (MathF.Tau / Uohd.Physics.SpherePhysics.Turn) : null;
                 item.LightID = (byte)direction;
 
                 if (graphic == 0x2006)

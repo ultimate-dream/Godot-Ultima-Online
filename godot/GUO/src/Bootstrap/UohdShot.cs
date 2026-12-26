@@ -363,6 +363,8 @@ internal static class UohdShot
         _expectedRest = null;
     }
 
+    internal static bool CheckingFlight { get; private set; }
+    internal static bool FixedCamera { get; private set; } = true;
     internal static bool CheckingInput { get; private set; }
     internal static float[] Orbit { get; private set; }
     internal static float OrbitLimitPercent { get; private set; }
