@@ -17,10 +17,8 @@
 // Heights convert from UO z units by the rendering scale (a tile edge is 31.11 px, a z unit 4 px),
 // i.e. 70 z units per 9 tiles.
 //
-// Bodies are spheres (roll), boxes (slide) and barrels (roll across their axis when lying, slide
-// when standing). For terrain they are a point on the ground with a radius; against each other they
-// are vertical cylinders. Terrain input is land tiles and static tiles only (not dynamic items or
-// multis), read from the map files on both sides, so client and server see the same world.
+// Bodies roll or slide with a shape-dependent footprint. The body terrain adapters include
+// static art, multis and stationary props. Moving items contact one another in StepWorld.
 
 namespace Uohd.Physics
 {
@@ -32,7 +30,10 @@ namespace Uohd.Physics
         Firework = 3,
         Spark = 4,
         Flash = 5,
-        SparkFlash = 6
+        SparkFlash = 6,
+        GiftCube = 7,
+        GiftLong = 8,
+        GiftTall = 9
     }
 
     public struct BodyState
@@ -83,6 +84,28 @@ namespace Uohd.Physics
         public const long BoxSide = One * 3 / 4;
         public const long BarrelRadius = One * 3 / 10;
         public const long BarrelLength = One * 8 / 10;
+
+        // Full extents in local coordinates. Length follows the body's yaw.
+        public static void GiftDimensions(BodyShape shape, out long length, out long width, out long height)
+        {
+            switch (shape)
+            {
+                case BodyShape.GiftCube:
+                    length = width = height = BoxSide;
+                    return;
+                case BodyShape.GiftLong:
+                    length = One * 11 / 10;
+                    width = One * 3 / 5;
+                    height = One * 9 / 20;
+                    return;
+                case BodyShape.GiftTall:
+                    length = width = One * 3 / 5;
+                    height = One;
+                    return;
+                default:
+                    throw new System.ArgumentOutOfRangeException(nameof(shape));
+            }
+        }
 
         // Mobiles kick from this far beyond a body's radius, and only while stepping toward it.
         public const long MobileRadius = One * 15 / 100;
@@ -323,6 +346,11 @@ namespace Uohd.Physics
         {
             switch (s.Shape)
             {
+                case BodyShape.GiftLong:
+                case BodyShape.GiftTall:
+                case BodyShape.GiftCube:
+                    GiftDimensions(s.Shape, out long length, out long width, out _);
+                    return (length + width) * 28 / 100;
                 case BodyShape.Box:
                     return BoxSide * 56 / 100; // between the half side and the half diagonal
                 case BodyShape.Barrel:
@@ -330,6 +358,14 @@ namespace Uohd.Physics
                 default:
                     return SphereRadius;
             }
+        }
+
+        // Cheap rejection before computing the oriented footprint. Rectangular
+        // corners can reach farther than the radius used for terrain sweeps.
+        private static long ContactBound(ref BodyState s)
+        {
+            long radius = RadiusOf(ref s);
+            return s.Shape == BodyShape.Sphere ? radius : radius * 3 / 2;
         }
 
         /// <summary>
@@ -343,6 +379,13 @@ namespace Uohd.Physics
 
             switch (s.Shape)
             {
+                case BodyShape.GiftCube:
+                case BodyShape.GiftLong:
+                case BodyShape.GiftTall:
+                    GiftDimensions(s.Shape, out long length, out long width, out _);
+                    half = length / 2;
+                    halfAcross = width / 2;
+                    break;
                 case BodyShape.Box:
                     half = halfAcross = BoxSide / 2;
                     break;
@@ -366,6 +409,11 @@ namespace Uohd.Physics
         {
             switch (s.Shape)
             {
+                case BodyShape.GiftCube:
+                case BodyShape.GiftLong:
+                case BodyShape.GiftTall:
+                    GiftDimensions(s.Shape, out _, out _, out long height);
+                    return height;
                 case BodyShape.Box:
                     return BoxSide;
                 case BodyShape.Barrel:
@@ -379,6 +427,10 @@ namespace Uohd.Physics
         {
             switch (s.Shape)
             {
+                case BodyShape.GiftCube:
+                case BodyShape.GiftLong:
+                case BodyShape.GiftTall:
+                    return 3;
                 case BodyShape.Box:
                     return 6;
                 case BodyShape.Barrel:
@@ -451,7 +503,7 @@ namespace Uohd.Physics
             {
                 var s = buffer[i];
 
-                if (!s.Surface || jumpLanding && (s.Impassable || s.Wet))
+                if (jumpLanding ? !s.Surface || s.Impassable || s.Wet : !s.Surface && !s.Roof)
                 {
                     continue;
                 }
@@ -483,6 +535,68 @@ namespace Uohd.Physics
             }
 
             return ground;
+        }
+
+        // Sample the actual roof under a fine-grid point. A roof above the
+        // flight band, a wall or a neighbouring tile must never attract a flyer.
+        // Use 1/64 Z here so each foot can follow a slope between whole Z steps.
+        public static bool TryRoofZ64(IJumpTerrain terrain, int x, int y, int minZ, int maxZ, out int z64)
+        {
+            const int scale = Uohd.WorldModels.WorldModelPack.Scale;
+            int tx = TileOf(x * FineUnit), ty = TileOf(y * FineUnit);
+            var tiles = Statics;
+            int count = ProjectileStatics(terrain, tx, ty, tiles);
+            z64 = int.MinValue;
+            for (int i = 0; i < count; i++)
+            {
+                var tile = tiles[i];
+                if (!tile.Roof || tile.Wet || tile.Wall || tile.Z > maxZ) continue;
+                int u = x - tx * 22 + 11 - tile.SubX, v = y - ty * 22 + 11 - tile.SubY;
+                int top;
+                Uohd.WorldModels.CompiledWorldModel model;
+                if (Uohd.WorldModels.WorldModelCollision.TryGetModel(tile.Graphic, out model) && model.Triangles.Length > 0)
+                {
+                    if (!model.TryGetSupportZ(u * scale, v * scale, model.MaxZ, out top)) continue;
+                }
+                else
+                {
+                    var geometry = Uohd.World.Shapes.GetGeometry(tile.Graphic);
+                    if (geometry != null && geometry.Detailed && geometry.Parts.Length > 0)
+                    {
+                        const int unit = Uohd.World.ShapeGeometry.Unit;
+                        top = int.MinValue;
+                        foreach (var part in geometry.Parts)
+                            if (part.ContainsXY(u * unit, v * unit))
+                                top = System.Math.Max(top, part.TopAt(u * unit, v * unit) * scale / unit);
+                        if (top == int.MinValue) continue;
+                    }
+                    else
+                    {
+                        if ((uint)u >= 22 || (uint)v >= 22) continue;
+                        top = System.Math.Max(1, tile.Height) * scale;
+                    }
+                }
+                top += tile.Z * scale;
+                if (top >= minZ * scale && top <= maxZ * scale && top > z64) z64 = top;
+            }
+            return z64 != int.MinValue;
+        }
+
+        public static bool TryRoofSupport(IJumpTerrain terrain, JumpPoint point, int low, int high, out int support)
+        {
+            support = 0;
+            if (!TryRoofZ64(terrain, point.X, point.Y, low, high, out int center)) return false;
+            int highest = center;
+            const int r = Uohd.World.Shapes.BodyRadius;
+            for (int dx = -r; dx <= r; dx += 2 * r)
+            for (int dy = -r; dy <= r; dy += 2 * r)
+            {
+                if (TryRoofZ64(terrain, point.X + dx, point.Y + dy, low, high, out int z) &&
+                    System.Math.Abs(z - center) <= 4 * 64)
+                    highest = System.Math.Max(highest, z);
+            }
+            support = (int)-FloorDiv(-highest, 64);
+            return true;
         }
 
         /// <summary>
@@ -535,7 +649,7 @@ namespace Uohd.Physics
                 var sweepHeight = System.Math.Max(FineUnit, HeightOf(ref s) - stepLift);
                 PhysicsHit hit;
                 if (SweepWorld(terrain, s.X, s.Y, s.Z + stepLift, cx, cy, s.Z + stepLift,
-                    RadiusOf(ref s), sweepHeight, out hit))
+                    RadiusOf(ref s), sweepHeight, out hit, staticOnly: true))
                 {
                     return true;
                 }
@@ -613,6 +727,17 @@ namespace Uohd.Physics
 
             ClampSpeed(ref s);
 
+            // The rolling barrel integrates spin together with its directional
+            // friction in GroundMotion. Other bodies keep spin until touchdown.
+            if (s.YawRate != 0 && !(s.Grounded && s.Shape == BodyShape.Barrel && !s.Upright))
+            {
+                s.Yaw = (s.Yaw + s.YawRate) & (Turn - 1);
+                if (s.Grounded)
+                {
+                    s.YawRate = (int)Decelerate(s.YawRate * SpinDamping / One, 4);
+                }
+            }
+
             // Horizontal motion, one axis at a time; a blocked axis bounces off the wall.
             var radius = RadiusOf(ref s);
             var wallRestitution = s.Shape == BodyShape.Sphere ? WallRestitution : BoxWallRestitution;
@@ -648,7 +773,7 @@ namespace Uohd.Physics
             }
 
             // Vertical: follow the ground while on it, fall and bounce when it drops away.
-            var ground = GroundAt(terrain, s.X, s.Y, s.Z);
+            var ground = GroundAt(terrain, s.X, s.Y, s.Z, stepUpZ: s.Grounded ? StepUpZ : 0);
 
             if (s.Grounded)
             {
@@ -669,6 +794,15 @@ namespace Uohd.Physics
             if (!s.Grounded)
             {
                 s.VZ -= Gravity;
+                // Items released during a climb can travel upward for several
+                // ticks. Clip that travel to the underside of any ceiling.
+                if (s.VZ > 0 && SweepWorld(terrain, s.X, s.Y, s.Z, s.X, s.Y, s.Z + s.VZ,
+                    radius, HeightOf(ref s), out var ceiling, staticOnly: true))
+                {
+                    s.Z += s.VZ * ceiling.Fraction / HitFractionOne;
+                    s.VZ = -s.VZ * GroundRestitution / One;
+                    return true;
+                }
                 s.Z += s.VZ;
 
                 if (s.Z <= ground)
@@ -677,6 +811,11 @@ namespace Uohd.Physics
 
                     if (-s.VZ > BounceMinSpeed)
                     {
+                        // Impact sheds tangential speed too. Otherwise a fast
+                        // drop can skate across an entire town before stopping.
+                        long loss = System.Math.Min(One / 4, -s.VZ / 2);
+                        s.VX = s.VX * (One - loss) / One;
+                        s.VY = s.VY * (One - loss) / One;
                         s.VZ = -s.VZ * GroundRestitution / One;
                     }
                     else
@@ -912,7 +1051,7 @@ namespace Uohd.Physics
 
             var dx = b.X - a.X;
             var dy = b.Y - a.Y;
-            var bound = RadiusOf(ref a) + RadiusOf(ref b);
+            var bound = ContactBound(ref a) + ContactBound(ref b);
             var distSq = dx * dx + dy * dy;
 
             if (distSq >= bound * bound)
@@ -1007,7 +1146,7 @@ namespace Uohd.Physics
 
             var dx = s.X - mx;
             var dy = s.Y - my;
-            var bound = RadiusOf(ref s) + MobileRadius;
+            var bound = ContactBound(ref s) + MobileRadius;
             var distSq = dx * dx + dy * dy;
 
             if (distSq >= bound * bound || moveX * dx + moveY * dy <= 0)

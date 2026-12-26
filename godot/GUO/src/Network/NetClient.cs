@@ -99,6 +99,7 @@ namespace GUO.Network
         public event EventHandler<SocketError> Disconnected;
         internal bool HasMovementPolicy { get; private set; }
         internal bool ServerAllowsSubTileMovement { get; private set; } = true;
+        internal bool ServerAllowsFlight { get; private set; }
         internal bool ServerAllowsBackpedal { get; private set; }
 
         internal bool UseSubTileMovement(bool playerPreference) =>
@@ -135,6 +136,7 @@ namespace GUO.Network
             _awaitingCharacterList = false;
             HasMovementPolicy = false;
             ServerAllowsSubTileMovement = true;
+            ServerAllowsFlight = false;
             ServerAllowsBackpedal = false;
             _sendStream.Clear();
             _huffman.Reset();
@@ -168,6 +170,7 @@ namespace GUO.Network
             _awaitingCharacterList = false;
             HasMovementPolicy = false;
             ServerAllowsSubTileMovement = true;
+            ServerAllowsFlight = false;
             ServerAllowsBackpedal = false;
             Statistics.Reset();
             _socket?.Disconnect(); // PORT DEVIATION (GUO): offline world fixtures have no socket.
@@ -177,6 +180,7 @@ namespace GUO.Network
         {
             _isCompressionEnabled = true;
             _awaitingCharacterList = true;
+            ServerAllowsFlight = false;
             ServerAllowsBackpedal = false;
             _huffman.Reset();
             _sendStream.Clear();
@@ -202,6 +206,7 @@ namespace GUO.Network
             {
                 HasMovementPolicy = true;
                 ServerAllowsSubTileMovement = MovementPolicyWire.AllowsSubTileMovement(packet[5]);
+                ServerAllowsFlight = Uohd.Physics.FlightWire.Enabled(packet[5]);
                 ServerAllowsBackpedal = MovementPolicyWire.AllowsBackpedal(packet[5]);
                 return UohdOfferResult.Accepted;
             }

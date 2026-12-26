@@ -379,7 +379,8 @@ namespace Uohd.Physics
             out PhysicsHit hit,
             int? supportZ = null,
             bool waterLanding = false,
-            int? jumpStartZ = null)
+            int? jumpStartZ = null,
+            bool staticOnly = false)
         {
             hit = new PhysicsHit();
             if (height == 0)
@@ -474,7 +475,10 @@ namespace Uohd.Physics
                         continue;
                     }
 
-                    int count = ProjectileStatics(terrain, tx, ty, _statics);
+                    // An active item is present in the dynamic tile list itself.
+                    // Body-to-body contacts are handled in StepWorld.
+                    int count = staticOnly ? terrain.GetStatics(tx, ty, _statics)
+                                           : ProjectileStatics(terrain, tx, ty, _statics);
                     for (int i = 0; i < count; i++)
                     {
                         SphereStatic tile = _statics[i];
@@ -584,7 +588,7 @@ namespace Uohd.Physics
 
                             if (geometry.RoofPitch >= 0)
                             {
-                                AddRoofPiece(ref _roofPieces, ref roofs, new RoofPlacement { Geometry = geometry, X = tx, Y = ty, Z = tile.Z });
+                                AddRoofPiece(ref _roofPieces, ref roofs, new RoofPlacement { Wall = structure, Graphic = tile.Graphic, Geometry = geometry, X = tx, Y = ty, Z = tile.Z });
                             }
 
                             continue;
@@ -733,7 +737,7 @@ namespace Uohd.Physics
                 }
             }
 
-            if (roofs != 0 && walls != 0)
+            if (roofs != 0)
             {
                 if (_gableFill == null)
                 {
@@ -744,9 +748,9 @@ namespace Uohd.Physics
                 _fillTerrain = terrain;
                 try
                 {
-                    for (int wi = 0; wi < walls; wi++)
+                    for (int wi = 0; wi < walls + roofs; wi++)
                     {
-                        RoofPlacement wall = _roofWalls[wi];
+                        RoofPlacement wall = wi < walls ? _roofWalls[wi] : _roofPieces[wi - walls];
                         if (!GableFill.Fillable(wall.Wall))
                         {
                             continue;
