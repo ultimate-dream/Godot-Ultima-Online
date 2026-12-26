@@ -16,6 +16,32 @@ namespace GUO.Renderer.Uohd.Skeletal
         internal Vector3 Factor;
         internal byte[] Specular;
         internal float SpecularFactor;
+        internal bool PackedNormals;
+        private byte[] _relief;
+        private int _width, _height;
+
+        internal void SetRelief(byte[] pixels, int width, int height)
+        {
+            _relief = pixels;
+            _width = width;
+            _height = height;
+        }
+
+        private Vector2 Slope(int x, int y)
+        {
+            int i = 4 * (y * _width + x);
+            return new Vector2(_relief[i], _relief[i + 1]) / 127.5f - Vector2.One;
+        }
+
+        internal Vector2 Relief(float u, float v)
+        {
+            float x = Math.Clamp(u * _width - .5f, 0, _width - 1);
+            float y = Math.Clamp(v * _height - .5f, 0, _height - 1);
+            int left = (int)x, right = Math.Min(left + 1, _width - 1);
+            int top = (int)y, bottom = Math.Min(top + 1, _height - 1);
+            return Vector2.Lerp(Vector2.Lerp(Slope(left, top), Slope(right, top), x - left),
+                Vector2.Lerp(Slope(left, bottom), Slope(right, bottom), x - left), y - top);
+        }
         private string[] _regions;
         private Vector3[] _gains;
 
@@ -38,6 +64,9 @@ namespace GUO.Renderer.Uohd.Skeletal
                 {
                     texture.Specular = finish.Bytes;
                     texture.SpecularFactor = spec.GetFactor("SpecularFactor");
+                    texture.PackedNormals = primitive.Material.FindChannel("Normal") is { Texture: not null } normal
+                        && normal.Texture == spec.Texture && normal.TextureCoordinate == spec.TextureCoordinate
+                        && normal.TextureTransform == null && spec.TextureTransform == null;
                 }
             }
             return texture;

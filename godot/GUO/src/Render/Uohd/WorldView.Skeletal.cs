@@ -107,6 +107,8 @@ internal sealed partial class WorldView
             if (finish.LoadPngFromBuffer(texture.Specular) != Error.Ok || finish.GetWidth() > 1024 || finish.GetHeight() > 1024)
                 throw new InvalidDataException("Invalid mobile finish map");
             finish.Convert(Image.Format.Rgba8);
+            if (texture.PackedNormals)
+                texture.SetRelief(finish.GetData(), finish.GetWidth(), finish.GetHeight());
             finish.Resize(image.GetWidth(), image.GetHeight(), Image.Interpolation.Bilinear);
             var mask = finish.GetData();
             for (int i = 3; i < rgba.Length; i += 4) rgba[i] = mask[i];
@@ -429,6 +431,7 @@ internal sealed partial class WorldView
                     var half = mesh.LightHalf;
                     material.SetShaderParameter("mobile_half", new Vector4(half.X, half.Y, half.Z, MathF.Max(1, mesh.Shading.SpecularExponent)));
                     material.SetShaderParameter("mobile_finish", new Vector2(mesh.Shading.Specular, source.SpecularFactor));
+                    material.SetShaderParameter("mobile_normal_mapped", source.PackedNormals);
                 }
                 surface = Surface(_skins, atlas);
             }
@@ -461,7 +464,8 @@ internal sealed partial class WorldView
                 else if (mesh.SurfaceDetail is { } detail)
                     rgb = detail.Apply(rgb, detail.Uv[i], detail.Mask[i], 0);
                 _pixels.Add(vertex, point, basis * new Vector3(normal.X, normal.Y, normal.Z), uv,
-                    new Color(rgb.X, rgb.Y, rgb.Z, mesh.Gloss?[i] ?? mesh.PaintedLight?[i] ?? 1), mesh.ShadedGrey[i]);
+                    new Color(rgb.X, rgb.Y, rgb.Z, mesh.PaintedLight?[i] ?? mesh.Gloss?[i] ?? 1), mesh.ShadedGrey[i],
+                    mesh.Gloss?[i] ?? 0);
             }
             int layer = layerIndex < 0 ? 0 : _outfit[layerIndex].Layer;
             var indices = skin?.Indices ?? mesh.Indices;

@@ -957,13 +957,14 @@ namespace GUO.Renderer.Uohd.Skeletal
             float az = sh.LightAzimuth * MathF.PI / 180f, el = sh.LightElevation * MathF.PI / 180f;
             var light = new Vector3(MathF.Sin(az) * MathF.Cos(el), MathF.Sin(el), MathF.Cos(az) * MathF.Cos(el));
             Vector3 half = Vector3.Normalize(light + Vector3.UnitZ);
-            if (BaseColorTexture != null)
+            bool skin = SkinDetail?.Painted == true;
+            if (BaseColorTexture != null || skin)
             {
                 _cameraPoints ??= new Vector3[positions.Length];
                 for (int i = 0; i < positions.Length; ++i)
                     _cameraPoints[i] = Vector3.TransformNormal(Posed[i], view);
                 (_selfShadow ??= new()).Build(_cameraPoints, positions.Length, Indices, light);
-                if (BaseColorTexture.Specular != null)
+                if (BaseColorTexture?.Specular != null || skin)
                 {
                     Gloss ??= new float[positions.Length];
                     LightHalf = half;
@@ -976,7 +977,7 @@ namespace GUO.Renderer.Uohd.Skeletal
                 ShadedRgb = new Vector3[positions.Length];
                 ShadedGrey = new byte[positions.Length];
             }
-            if (SkinDetail?.Painted == true && (PaintedLight == null || PaintedLight.Length < positions.Length))
+            if (skin && (PaintedLight == null || PaintedLight.Length < positions.Length))
                 PaintedLight = new float[positions.Length];
             for (int i = 0; i < positions.Length; i++)
             {
@@ -1096,7 +1097,7 @@ namespace GUO.Renderer.Uohd.Skeletal
             {
                 float shadow = _selfShadow?.Coverage(i, dot) ?? 0;
                 float wrap = Math.Clamp((dot + .12f) / 1.12f, 0, 1);
-                float key = BaseColorTexture == null ? MathF.Max(dot, 0) :
+                float key = BaseColorTexture == null && PaintedLight == null ? MathF.Max(dot, 0) :
                     wrap * (.65f + .59f * wrap) * (1 - .86f * shadow);
                 float diffuse = (1 - sh.HemisphericalFill) * key + sh.HemisphericalFill * (dot * .5f + .5f);
                 float fill = sh.Fill * MathF.Max(Vector3.Dot(normal, _fill), 0f);

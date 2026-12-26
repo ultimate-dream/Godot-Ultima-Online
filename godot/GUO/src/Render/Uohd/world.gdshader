@@ -21,6 +21,8 @@ uniform bool mobile = false;
 // specular mask in alpha after resolving any regional color overrides.
 uniform vec4 mobile_half = vec4(0.0);
 uniform vec2 mobile_finish = vec2(0.0);
+uniform bool mobile_normal_mapped = false;
+uniform float mobile_closeup = 0.0;
 
 // Resolve coincident faces along the view ray. Keep projected XY unchanged
 // so bias cannot open seams at joints or shift the silhouette while zooming.
@@ -134,7 +136,20 @@ void fragment() {
             vec3 key = 2.0 * mobile_half.z * mobile_half.xyz - vec3(0.0, 0.0, 1.0);
             float curved = 0.84 + 0.30 * smoothstep(-0.45, 0.98, dot(n, key));
             float gloss = COLOR.a * mobile_finish.x;
-            tint *= 2.0 * mix(1.0, curved, clamp(gloss * 48.0, 0.0, 1.0));
+            float response = mobile_normal_mapped ? smoothstep(0.0, 0.077, gloss) : clamp(gloss * 48.0, 0.0, 1.0);
+            tint *= 2.0 * mix(1.0, curved, response);
+            if (mobile_normal_mapped) {
+                float ndl = dot(n, key);
+                float shoulder = smoothstep(0.2, 0.82, ndl) * (1.0 - smoothstep(0.82, 1.0, ndl));
+                tint += vec3((shoulder * 0.044 - 0.014) * clamp(mask * 6.0, 0.0, 1.0) * response);
+                tint -= 0.32 * response * max(tint - vec3(0.435), vec3(0.0));
+                // A broad sky reflection reveals convex shoulders and necks.
+                // Keep it off the matte membrane and away from unlit outlines.
+                float hide = smoothstep(0.12, 0.38, mask);
+                float edge = 1.0 - clamp(abs(n.z), 0.0, 1.0);
+                float sky = edge * edge * smoothstep(-0.08, 0.64, ndl);
+                reflection += mobile_closeup * (0.22 * reflection + 1.30 * hide * (sqrt(lobe) + sky));
+            }
             tint += vec3(gloss * reflection * mask * (1.0 + 3.4 * clamp(1.0 - mask * 1.35, 0.0, 1.0)));
         }
         bool painted = (flags & 32) != 0;
@@ -148,7 +163,8 @@ void fragment() {
         if (all(equal(q, vec3(0.0)))) q = animal ? vec3(0.0, 0.0, 1.0) : vec3(1.0);
         shade = painted ? round(dot(tint, vec3(0.2126, 0.7152, 0.0722)) * 31.0) : q.r;
         neutral = q.r == q.g && q.g == q.b;
-        rgb = scene_rgb(painted ? tint : (q * 8.0 + floor(q / 4.0)) / 255.0);
+        vec3 rgb555 = (q * 8.0 + floor(q / 4.0)) / 255.0;
+        rgb = scene_rgb(mix(rgb555, tint, painted ? 1.0 : mobile_closeup));
     }
     if (mode == 1 || (mode == 2 && neutral)) {
         int h = int(round(UV2.x)) & 16383;

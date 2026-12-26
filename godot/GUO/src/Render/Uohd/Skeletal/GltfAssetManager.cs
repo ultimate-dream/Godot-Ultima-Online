@@ -1137,6 +1137,15 @@ namespace GUO.Renderer.Uohd.Skeletal
         // foot. 0 when the clip has no recognizable feet.
         public float CycleStride(int action)
         {
+            // Authored animal strides use the model camera for the tile conversion.
+            // Its pixels per metre already include the alias scale. Other clips
+            // use a fixed map scale and still need ModelScale below.
+            if (IsAnimal && Camera.PixelsPerMeter > 0f &&
+                Clips.TryGetValue(action, out AnimationClip animal) && animal.AuthoredStride > 0f)
+            {
+                return animal.AuthoredStride;
+            }
+
             if (_strides.TryGetValue(action, out float stride))
             {
                 return stride * ModelScale;

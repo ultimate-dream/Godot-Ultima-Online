@@ -60,6 +60,8 @@ internal sealed partial class WorldView : IDisposable
     private int _frame;
     private bool _shaded;
     private bool _lowPages;
+    private bool _magnifyMobiles;
+    private float _mobileCloseup;
     private float _gridWeight;
     private WorldProjection _mode;
 
@@ -98,6 +100,13 @@ internal sealed partial class WorldView : IDisposable
         _right = new Vector3(MathF.Sin(yaw), 0, -MathF.Cos(yaw));
         _back = new Vector3(MathF.Cos(yaw), 0, MathF.Sin(yaw));
         bool perspective = _mode == WorldProjection.Perspective;
+        _magnifyMobiles = camera.Zoom <= 1f / 1.5f;
+        float closeup = Mathf.SmoothStep(1, 2, 1f / camera.Zoom);
+        if (closeup != _mobileCloseup)
+        {
+            _mobileCloseup = closeup;
+            foreach (var material in _materials.Values) material.SetShaderParameter("mobile_closeup", closeup);
+        }
         _lowPages = perspective ? 1.25f / camera.Zoom <= .6f : camera.Zoom <= 1.5f;
         // Keep crisp texels on aligned diamonds. Ease into mip filtering as
         // the camera leaves the grid instead of flipping the whole atlas.
@@ -172,6 +181,7 @@ internal sealed partial class WorldView : IDisposable
         bool page = _models?.Mask(texture) != null;
         material.SetShaderParameter(page ? "page_art" : "art", texture);
         material.SetShaderParameter("grid_weight", _gridWeight);
+        material.SetShaderParameter("mobile_closeup", _mobileCloseup);
         if (page)
         {
             material.SetShaderParameter("packed_page", true);

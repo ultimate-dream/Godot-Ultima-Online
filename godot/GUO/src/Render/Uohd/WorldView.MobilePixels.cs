@@ -12,18 +12,21 @@ internal sealed partial class WorldView
 {
     private readonly MobilePixels _pixels = new();
 
-    // Resolve at the authored sprite scale before the world camera magnifies it.
+    // Resolve at sprite scale, or twice that density for close views.
     // Each layer gets private samples. Only its visible portion contributes to
     // its edge, even when it is in front of another part of the outfit.
     private sealed class MobilePixels
     {
         private int _samples;
-        private const int Size = 576, AnchorX = 288, AnchorY = 368;
+        private int _resolution = 1;
+        private int Size => 576 * _resolution;
+        private int AnchorX => 288 * _resolution;
+        private int AnchorY => 368 * _resolution;
         private Vector3 _center, _right, _down, _toward, _depthAxis;
         private Basis _stretch, _inverse;
         private float _inverseDistance;
 
-        private readonly record struct Vertex(Vector3 Point, Vector3 Normal, Vector2 Uv, Color Tint, float Grey);
+        private readonly record struct Vertex(Vector3 Point, Vector3 Normal, Vector2 Uv, Color Tint, float Grey, float Gloss);
         private Vertex[] _vertices = [];
         private int _left, _rightEdge, _top, _bottom;
 
@@ -62,7 +65,7 @@ internal sealed partial class WorldView
         private readonly Plane _mount = new(), _body = new(), _gear = new();
         private CpuSkinnedMesh _bodyMesh;
         private float[] _allowance = [];
-        private readonly int[] _index = new int[Size * Size];
+        private int[] _index = [];
         private readonly List<Pixel> _visible = new();
         private readonly record struct Pixel(int Id, WorldSurface Surface, Vector3 Normal, Vector2 Uv,
             Color Tint, Vector2 Hue, int Priority, float Depth);
@@ -80,7 +83,7 @@ internal sealed partial class WorldView
         {
             internal Key Key;
             internal Basis Deck;
-            internal int Seen, Above;
+            internal int Seen, Above, Resolution;
             internal readonly List<Garment> Outfit = new();
             internal readonly List<Pixel> Pixels = new();
         }
@@ -115,6 +118,11 @@ internal sealed partial class WorldView
             // Use the smaller kernel for the large ClassicUO canvases.
             _samples = mobile.Graphic is 9 or 10 or 38 or 40 or 43 or 102 or 746 or 784 or 785 or 792
                 or 12 or 46 or 49 or 59 or 60 or 61 or 62 or 105 or 106 or 172 or 180 or 797 or 798 ? 4 : 8;
+            // Repartition the same samples onto a finer grid at close zoom.
+            // This must apply to every layer and to cached pixel coordinates.
+            _resolution = world._magnifyMobiles ? 2 : 1;
+            _samples /= _resolution;
+            if (_index.Length < Size * Size) _index = new int[Size * Size];
             _mount.Width = _body.Width = 0;
             _current = null;
             _normalRotation = Basis.Identity;
@@ -125,9 +133,10 @@ internal sealed partial class WorldView
                 if (_cache.Count >= 64) return false;
                 _cache.Add(mobile.Serial, _current = new CachedPose());
             }
-            bool hit = _current.Seen == world._frame - 1 && _current.Key == key &&
+            bool hit = _current.Resolution == _resolution && _current.Seen == world._frame - 1 && _current.Key == key &&
                 CollectionsMarshal.AsSpan(_current.Outfit).SequenceEqual(CollectionsMarshal.AsSpan(world._outfit));
             _current.Seen = world._frame;
+            _current.Resolution = _resolution;
             if (key.Helm.Boat != 0)
             {
                 var deck = world._deck[mobile].Rotation;
@@ -152,17 +161,47 @@ internal sealed partial class WorldView
             _rightEdge = _bottom = 0;
         }
 
-        internal void Add(int index, Vector3 point, Vector3 normal, Vector2 uv, Color tint, float grey)
+        internal void Add(int index, Vector3 point, Vector3 normal, Vector2 uv, Color tint, float grey, float gloss)
         {
             Vector3 delta = _stretch * point;
             float z = delta.Dot(_depthAxis);
-            var p = (delta - _toward * z) * (Pixels / Math.Max(.25f, 1 - z * _inverseDistance));
+            var p = (delta - _toward * z) * (Pixels * _resolution / Math.Max(.25f, 1 - z * _inverseDistance));
             float x = p.Dot(_right) + AnchorX, y = p.Dot(_down) + AnchorY;
-            _vertices[index] = new(new Vector3(x * _samples, y * _samples, z), normal, uv, tint, grey);
+            _vertices[index] = new(new Vector3(x * _samples, y * _samples, z), normal, uv, tint, grey, gloss);
             _left = Math.Min(_left, (int)MathF.Floor(x));
             _top = Math.Min(_top, (int)MathF.Floor(y));
             _rightEdge = Math.Max(_rightEdge, (int)MathF.Ceiling(x));
             _bottom = Math.Max(_bottom, (int)MathF.Ceiling(y));
+        }
+
+        // The world shader sees constant UVs on each emitted pixel quad. Derive
+        // the tangent frame from the winning skinned triangle before emitting it.
+        private void Relief(CpuSkinnedMesh mesh, in Vertex a, in Vertex b, in Vertex c,
+            Vector2 uv, ref Vector3 normal, ref Color tint)
+        {
+            Vector2 ab = b.Uv - a.Uv, ac = c.Uv - a.Uv;
+            float det = ab.Cross(ac);
+            float facing = normal.Dot(_depthAxis);
+            if (Math.Abs(det) < 1e-10f || Math.Abs(facing) < .03f) return;
+            Vector3 edge = (b.Point - a.Point) * ac.Y - (c.Point - a.Point) * ab.Y;
+            Vector3 projected = _right * edge.X + _down * edge.Y;
+            Vector3 tangent = (projected - _depthAxis * (normal.Dot(projected) / facing)).Normalized();
+            Vector3 bitangent = normal.Cross(tangent) * -Math.Sign(facing);
+            var slope = mesh.BaseColorTexture.Relief(uv.X, uv.Y) * Mathf.SmoothStep(.03f, .28f, Math.Abs(facing));
+            float area = (b.Point.X - a.Point.X) * (c.Point.Y - a.Point.Y)
+                       - (b.Point.Y - a.Point.Y) * (c.Point.X - a.Point.X);
+            // The triangle winding also determines the sign of the inverse Jacobian.
+            tangent *= Math.Sign(det);
+            bitangent *= Math.Sign(area);
+            Vector3 detail = (normal * MathF.Sqrt(Math.Max(.05f, 1 - slope.LengthSquared()))
+                + tangent * slope.X + bitangent * slope.Y).Normalized();
+            var h = mesh.LightHalf;
+            Vector3 key = 2 * h.Z * (_right * h.X - _down * h.Y + _depthAxis * h.Z) - _depthAxis;
+            float gain = 1 + .55f * (detail - normal).Dot(key);
+            tint.R *= gain;
+            tint.G *= gain;
+            tint.B *= gain;
+            normal = detail;
         }
 
         internal void Resolve(WorldSurface surface, CpuSkinnedMesh mesh, int[] indices, bool folds,
@@ -173,6 +212,8 @@ internal sealed partial class WorldView
             if (x1 <= x0 || y1 <= y0) return;
             Plane plane = slot == -2 ? _mount : slot == -1 ? _body : _gear;
             int stride = _samples * _samples;
+            var half = mesh.LightHalf;
+            var skinHalf = _right * half.X - _down * half.Y + _depthAxis * half.Z;
             plane.Reset(x0 - 1, y0 - 1, x1 - x0 + 2, y1 - y0 + 2, _samples);
             if (slot == -1) _bodyMesh = mesh;
             if (slot >= 0 && _bodyMesh != null)
@@ -192,7 +233,7 @@ internal sealed partial class WorldView
                     _vertices[folds ? j + 1 : indices[j + 1]].Point,
                     _vertices[folds ? j + 2 : indices[j + 2]].Point);
             }
-            Filter(plane, slot, animal
+            Filter(plane, slot, _samples == 2 ? Box2 : animal
                 ? (_samples == 4 ? Animal4 : Animal8) : (_samples == 4 ? Human4 : Human8));
             for (int y = y0; y < y1; y++)
             for (int x = x0; x < x1; x++)
@@ -201,11 +242,11 @@ internal sealed partial class WorldView
                 float coverage = plane.Coverage[offset / stride];
                 if (coverage < .0625f) continue;
                 Color sum = new(0, 0, 0, 0);
-                float depth = float.NegativeInfinity, grey = 0;
+                float depth = float.NegativeInfinity, grey = 0, gloss = 0;
                 Vector3 normal = default;
                 Vector2 uv = default;
                 bool painted = false;
-                int hits = 0;
+                int hits = 0, winner = 0;
                 for (int i = offset; i < offset + stride; i++)
                 {
                     ref var sample = ref plane.Data[i];
@@ -222,12 +263,16 @@ internal sealed partial class WorldView
                         tint *= new Color(trim.X, trim.Y, trim.Z);
                     }
                     if (mesh.SkinDetail is { } skin)
+                    {
                         tint = skin.Shade(a.Uv * w + b.Uv * u + c.Uv * v, tint, ref painted);
+                        gloss += a.Gloss * w + b.Gloss * u + c.Gloss * v;
+                    }
                     sum += tint;
                     grey += a.Grey * w + b.Grey * u + c.Grey * v;
                     hits++;
                     if (sample.Z <= depth) continue;
                     depth = sample.Z;
+                    winner = j;
                     normal = a.Normal * w + b.Normal * u + c.Normal * v;
                     // Keep UVs on one triangle at paint seams.
                     uv = a.Uv * w + b.Uv * u + c.Uv * v;
@@ -253,7 +298,22 @@ internal sealed partial class WorldView
                 // Reserve the fractional part for coverage. Every corner of
                 // the emitted pixel has the same value, including at high zoom.
                 mode.Y += .25f * Math.Min(1, coverage);
-                var pixel = new Pixel(id, surface, normal.Normalized(), uv, sum / hits, mode, priority, depth);
+                normal = normal.Normalized();
+                if (mesh.PaintedLight != null)
+                {
+                    // Match the painted-skin lobe in MobileMesh.fx. Alpha carries
+                    // diffuse gain during sampling, so visibility travels separately.
+                    float lobe = MathF.Pow(Math.Clamp(normal.Dot(skinHalf), 0, 1), 17);
+                    float lift = .082f * .82f * gloss * lobe * (.48f + lobe * (.56f + .45f * lobe * lobe)) - .023f * hits;
+                    sum.R = .997f * sum.R + lift;
+                    sum.G = .997f * sum.G + lift;
+                    sum.B = .997f * sum.B + lift;
+                }
+                if (mesh.BaseColorTexture?.PackedNormals == true)
+                    Relief(mesh, _vertices[folds ? winner : indices[winner]],
+                        _vertices[folds ? winner + 1 : indices[winner + 1]],
+                        _vertices[folds ? winner + 2 : indices[winner + 2]], uv, ref normal, ref sum);
+                var pixel = new Pixel(id, surface, normal, uv, sum / hits, mode, priority, depth);
                 if (previous >= 0) _visible[previous] = pixel;
                 else
                 {
@@ -294,6 +354,7 @@ internal sealed partial class WorldView
         // For each subpixel, distribute its energy across adjacent pixels.
         private static readonly Vector3[] Human8 = Kernel(8, .9f, 4), Animal8 = Kernel(8, .18f, 1);
         private static readonly Vector3[] Human4 = Kernel(4, .45f, 2), Animal4 = Kernel(4, .09f, 1);
+        private static readonly Vector3[] Box2 = Kernel(2, 1, 0);
         private static Vector3[] Kernel(int S, float sigma, int radius)
         {
             var kernel = new Vector3[S];
@@ -364,7 +425,7 @@ internal sealed partial class WorldView
             foreach (ref readonly var pixel in CollectionsMarshal.AsSpan(cached ? _current.Pixels : _visible))
             {
                 _index[pixel.Id] = 0;
-                float step = (1 - pixel.Depth * _inverseDistance) / Pixels;
+                float step = (1 - pixel.Depth * _inverseDistance) / (Pixels * _resolution);
                 Vector3 dx = right * step, dy = down * step;
                 // Cover one raster subpixel across a shared edge to absorb
                 // projection roundoff where neighbouring depths differ.
