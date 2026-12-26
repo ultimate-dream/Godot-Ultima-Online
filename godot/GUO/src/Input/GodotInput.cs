@@ -158,7 +158,7 @@ namespace GUO.Input
                 if (Plugin.ProcessHotkeys((int)ev.key, (int)ev.mod, true))
                 {
                     _ignoreNextTextInput = false;
-                    if (!e.MetaPressed && Client.Game.Scene is Game.Scenes.GameScene scene && scene.TryArmJumpKey(ev))
+                    if (!e.MetaPressed && Client.Game.Scene is Game.Scenes.GameScene scene && (scene.TryFlightKey(ev) || scene.TryArmJumpKey(ev)))
                         return;
 
                     UIManager.KeyboardFocusControl?.InvokeKeyDown(

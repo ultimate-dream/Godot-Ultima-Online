@@ -73,3 +73,21 @@ and the leg coverage test from `RidingSkirt.cs`.
 `Game/BedPose/BedDefinition.cs` and `Game/BedPose/BedWire.cs` are verbatim
 copies from `UltimateProtocol/shared/bedpose/`. The pose data comes from
 the installed model pack.
+
+## Flight and extended 3D views
+
+The flight port follows the workspace ClassicUO client at
+`8dee7c2d18df710f2c60cc11b2d2ff3d7167b076` plus its local December 26
+flight and rendering changes. The [ClassicUO licence](LICENSE-ClassicUO-BSD-2)
+covers the ported C# and shader sources. The flight controls, pilot panel,
+attitude indicator and chase camera come from Game/Scenes, Game/UI/Gumps
+and Game/WorldModels. The creature motion, ground contacts, wing geometry,
+gift and coal meshes, and body simulation follow Game/Skeletal3D, Game/Geometry
+and Game/Physics. The Godot sky implements the cloud layers in PerspectiveSky.fx.
+`godot/art/uohd` contains the matching UOHD pilot control chart and cloud
+height field from Resources/Ships and ClassicUO.Renderer/textures.
+Both are project artwork. Players supply their own UO installation and model packs.
+
+Keep FlightWire.cs and BodyWire.cs identical to UltimateProtocol/shared/physics
+and FixtureWire.cs identical to UltimateProtocol/shared/movement. The client
+accepts flight snapshots only after the server enables the flight policy.

@@ -976,6 +976,7 @@ namespace GUO.Game.Scenes
             _animatedStaticsManager.Process();
             _world.BoatMovingManager.Update();
             _world.Ships.Update();
+            UpdateFlightInput();
             BeginHeadingLock(currentProfile);
             if (WorldView.Available) _world.UpdateRooms(currentProfile.RoomAwareRoofPeeling);
             // PORT DEVIATION (GUO): while piloting a subtile ship, arrows drive the helm.
@@ -983,11 +984,11 @@ namespace GUO.Game.Scenes
             {
                 DriveShip();
             }
-            else _world.Player.Pathfinder.ProcessAutoWalk();
+            else if (!_world.Player.Flight.Active) _world.Player.Pathfinder.ProcessAutoWalk();
             _world.DelayedObjectClickManager.Update();
 
-            MoveCharacterByArrows(currentProfile);
-            FollowHeading();
+            if (!_world.Player.Flight.Active) MoveCharacterByArrows(currentProfile);
+            if (_worldView?.Chasing != true) FollowHeading();
 
             if (
                 _followingMode && SerialHelper.IsMobile(_followingTarget) && !_world.Player.Pathfinder.AutoWalking

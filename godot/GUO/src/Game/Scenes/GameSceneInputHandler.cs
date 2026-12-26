@@ -44,7 +44,7 @@ namespace GUO.Game.Scenes
         private bool CanUseJumpKey()
         {
             var chat = UIManager.SystemChat;
-            return _world.InGame && NetClient.Socket.PacketsTable?.UsesUohdProtocol == true
+            return _world.InGame && !_world.Player.Flight.Active && NetClient.Socket.PacketsTable?.UsesUohdProtocol == true
                 && !UIManager.IsModalOpen && !Keyboard.Ctrl && !Keyboard.Alt && !Keyboard.Shift
                 && (UIManager.KeyboardFocusControl == null || UIManager.KeyboardFocusControl == chat?.TextBoxControl)
                 && (chat == null || chat.Mode == ChatMode.Default && string.IsNullOrEmpty(chat.TextBoxControl.Text)
@@ -61,10 +61,16 @@ namespace GUO.Game.Scenes
             return _jumpKeyHeld = true;
         }
 
-        internal void CancelJumpKey() => _jumpKeyHeld = _jumpClickConsumed = false;
+        internal void CancelJumpKey()
+        {
+            _jumpKeyHeld = _jumpClickConsumed = _flapPressed = false;
+            _flightKeys = Uohd.Physics.FlightKeys.None;
+            if (_controllingFlight) _rightMousePressed = false;
+        }
 
         private bool MoveCharacterByMouseInput()
         {
+            if (_world.Player?.Flight.Active == true) return false;
             if ((_rightMousePressed || _continueRunning) && _world.InGame) // && !Pathfinder.AutoWalking)
             {
                 if (_world.Player.Pathfinder.AutoWalking)
@@ -328,6 +334,8 @@ namespace GUO.Game.Scenes
                     return OnLeftMouseDown();
                 case MouseButtonType.Right:
                     return OnRightMouseDown();
+                case MouseButtonType.Middle when UIManager.IsMouseOverWorld && _worldView?.LookAround() == true:
+                    return true;
                 case MouseButtonType.Middle:
                 case MouseButtonType.XButton1:
                 case MouseButtonType.XButton2:
@@ -514,7 +522,14 @@ namespace GUO.Game.Scenes
 
                 GameObject gobj = SelectedObject.Object as GameObject;
 
-                if (gobj is Entity obj)
+                if (lastObj == null && _world.Player.Flight.Active && _worldView?.PointsBelowHorizon(Camera) == true)
+                {
+                    can_drop = true;
+                    dropX = _world.Player.X;
+                    dropY = _world.Player.Y;
+                    dropZ = _world.Player.Z;
+                }
+                else if (gobj is Entity obj)
                 {
                     can_drop = obj.Distance <= Constants.DRAG_ITEMS_DISTANCE;
 
@@ -559,7 +574,7 @@ namespace GUO.Game.Scenes
                 }
                 else if (gobj is Land || gobj is Static || gobj is Multi)
                 {
-                    can_drop = gobj.Distance <= Constants.DRAG_ITEMS_DISTANCE;
+                    can_drop = _world.Player.Flight.Active || gobj.Distance <= Constants.DRAG_ITEMS_DISTANCE;
 
                     if (can_drop)
                     {
@@ -1081,6 +1096,11 @@ namespace GUO.Game.Scenes
 
         internal override bool OnMouseWheel(bool up)
         {
+            if (_worldView?.Chasing == true && UIManager.IsMouseOverWorld && !Keyboard.Alt && !Keyboard.Ctrl)
+            {
+                _worldView.ChaseZoom(up);
+                return true;
+            }
             if (_worldView != null && UIManager.IsMouseOverWorld && Keyboard.Alt)
             {
                 _worldView.Orbit(up, Keyboard.Shift);
@@ -1505,6 +1525,7 @@ namespace GUO.Game.Scenes
 
         internal override void OnKeyUp(SDL.SDL_KeyboardEvent e)
         {
+            if (ReleaseFlightKey((SDL.SDL_Keycode)e.key)) return;
             if ((SDL.SDL_Keycode)e.key == SDL.SDL_Keycode.SDLK_SPACE && _jumpKeyHeld)
             {
                 _jumpKeyHeld = false;

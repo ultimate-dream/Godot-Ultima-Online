@@ -159,6 +159,7 @@ namespace GUO.Game.UI.Gumps
         private Checkbox _newTargetSystem, _showDPSCheckbox;
         private Checkbox _uohdSubTileMovement;
         private Checkbox _uohdRelativeArrows;
+        private Checkbox _reverseFlightPitch;
         private Combobox _uohdView;
         private Checkbox _uohdModels, _uohdProps, _uohdMobiles, _uohdLighting, _uohdFollow;
         private Checkbox _uohdPeeling, _terrainPeeling;
@@ -1078,6 +1079,7 @@ namespace GUO.Game.UI.Gumps
             if (WorldView.Available)
             {
                 _uohdRelativeArrows = movement.Add(Option(GameScene.RelativeArrowsLabel, _currentProfile.UohdRelativeArrows));
+                _reverseFlightPitch = movement.Add(Option("Reverse flight pitch (Up climbs, Down dives)", _currentProfile.ReverseFlightPitch));
                 var view = AddSettingsSection(box, "View");
                 view.Y = movement.Bounds.Bottom + 24;
                 view.Add(AddLabel(null, "View", 0, 0));
@@ -4449,6 +4451,7 @@ namespace GUO.Game.UI.Gumps
                     if (_uohdView != null)
                     {
                         _uohdRelativeArrows.IsChecked = true;
+                        _reverseFlightPitch.IsChecked = false;
                         _uohdView.SelectedIndex = 0;
                         _uohdModels.IsChecked = _uohdProps.IsChecked = _uohdMobiles.IsChecked = _uohdLighting.IsChecked = true;
                         _uohdFollow.IsChecked = false;
@@ -4727,6 +4730,7 @@ namespace GUO.Game.UI.Gumps
             {
                 _currentProfile.UohdView = _uohdView.SelectedIndex;
                 _currentProfile.UohdRelativeArrows = _uohdRelativeArrows.IsChecked;
+                _currentProfile.ReverseFlightPitch = _reverseFlightPitch.IsChecked;
                 _currentProfile.UohdWorldModels = _uohdModels.IsChecked;
                 _currentProfile.UohdProps = _uohdProps.IsChecked;
                 _currentProfile.UohdMobileModels = _uohdMobiles.IsChecked;

@@ -164,6 +164,7 @@ namespace GUO.Configuration
         public int UohdView { get; set; }
         public bool UohdFollowHeading { get; set; }
         public bool UohdRelativeArrows { get; set; } = true;
+        public bool ReverseFlightPitch { get; set; }
         public bool UohdWorldModels { get; set; } = true;
         public bool UohdProps { get; set; } = true;
         public bool UohdMobileModels { get; set; } = true;

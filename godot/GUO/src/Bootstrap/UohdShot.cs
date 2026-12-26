@@ -112,11 +112,15 @@ internal static class UohdShot
         _restSerial = Flag("bed_remote", false) ? 2u : 1u;
         int? bedIndex = (int?)shot["bed_double_click_item"];
         CheckingInput = bedIndex.HasValue || Flag("check_controls", false) || Flag("check_heading", false) || Flag("check_arrows", false);
-        if (CheckingInput)
+        FixedCamera = !Flag("chase", false);
+        int? flightZ = (int?)shot["flight_z"];
+        CheckingFlight = flightZ.HasValue && Flag("check_flight", false);
+        CheckingInput |= CheckingFlight;
+        if (CheckingInput || flightZ.HasValue || Flag("check_drop", false))
         {
             NetClient.Socket.EnableCompression();
             PacketHandlers.Handler.ParsePackets(NetClient.Socket, world,
-                new byte[] { 0xBF, 0, 6, 0, 0x85, 1, 0xBF, 0, 6, 0, 0x86, 3 });
+                new byte[] { 0xBF, 0, 6, 0, 0x85, 1, 0xBF, 0, 6, 0, 0x86, flightZ.HasValue ? FlightWire.Policy(true, true) : (byte)3 });
         }
         world.CreatePlayer(1);
         world.Player.Graphic = (ushort?)(shot["player_body"] ?? shot["body"] ?? script["body"]) ?? 400;
@@ -201,6 +205,45 @@ internal static class UohdShot
             }
         }
         Client.Game.SetScene(new GameScene(world));
+        if (flightZ.HasValue)
+        {
+            var point = new JumpPoint(x * CharacterJump.TileDistance, y * CharacterJump.TileDistance, flightZ.Value);
+            var frame = new FlightFrame(point, (byte?)shot["flight_facing"] ?? 4, 56, 22, 12, true, true);
+            byte[] snapshot = FlightWire.Encode(world.Player.Serial, frame);
+            void ReceiveFlight() => PacketHandlers.Handler.ParsePackets(NetClient.Socket, world, snapshot);
+            if (CheckingFlight) CheckFlight(world, snapshot);
+            ReceiveFlight();
+            if (!world.Player.Flight.Active) throw new InvalidOperationException("Flight snapshot rejected");
+            uint received = Time.Ticks;
+            var fixture = shot["flight_fixture"];
+            Client.Game.GetTree().ProcessFrame += () =>
+            {
+                if (fixture != null && world.ReceivingFixtures)
+                {
+                    var record = new Uohd.Movement.WorldObjectFields(0, 0x4000f001, (ushort)fixture["graphic"], 0, 1, 1,
+                        (ushort)fixture["x"], (ushort)fixture["y"], (sbyte)fixture["z"], 0, 0, 0, 0, 0, 0, 0, 255);
+                    PacketHandlers.Handler.ParsePackets(NetClient.Socket, world,
+                        Uohd.Movement.FixtureWire.Encode((byte)world.MapIndex, [record], 1));
+                    if (world.Items.Get(record.Serial)?.DistantFixture != true)
+                        throw new InvalidOperationException("Distant flight fixture rejected");
+                    fixture = null;
+                }
+                if (Time.Ticks - received < FlightWire.TickMs) return;
+                ReceiveFlight();
+                received = Time.Ticks;
+            };
+        }
+        if (Flag("check_drop", false))
+        {
+            var gift = world.Items.Values.First(i => i.MeshShape == BodyShape.GiftCube);
+            var drop = new BodyState { Shape = BodyShape.GiftCube, X = SpherePhysics.FromTile(gift.X, 0),
+                Y = SpherePhysics.FromTile(gift.Y, 0), Z = SpherePhysics.ZToQ(180), YawRate = 300 };
+            PacketHandlers.Handler.ParsePackets(NetClient.Socket, world, BodyWire.Encode(gift.Serial, drop));
+            world.Bodies.Update();
+            if (!gift.InMotion || gift.Z != 126 || gift.Offset.Z < 200)
+                throw new InvalidOperationException("High-altitude item lost its precise height");
+            Godot.GD.Print("[UOHD] Airborne drop passed.");
+        }
         if (bedIndex.HasValue && profile.UohdMobileModels)
             CheckBed(world, clickedBed, Flag("bed_exit", false));
         if (HidePad && UIManager.SystemChat != null) UIManager.SystemChat.IsVisible = false;
@@ -363,8 +406,6 @@ internal static class UohdShot
         _expectedRest = null;
     }
 
-    internal static bool CheckingFlight { get; private set; }
-    internal static bool FixedCamera { get; private set; } = true;
     internal static bool CheckingInput { get; private set; }
     internal static float[] Orbit { get; private set; }
     internal static float OrbitLimitPercent { get; private set; }
@@ -604,6 +645,67 @@ internal static class UohdShot
             };
             GodotInput.Handle(button);
         }
+    }
+
+    internal static bool FixedCamera { get; private set; }
+    internal static bool CheckingFlight { get; private set; }
+
+    private static void CheckFlight(World world, byte[] snapshot)
+    {
+        var scene = Client.Game.GetScene<GameScene>();
+        var profile = ProfileManager.CurrentProfile;
+        var player = world.Player;
+        static void Key(Godot.Key key, bool down)
+        {
+            using var e = new Godot.InputEventKey { Keycode = key, Pressed = down };
+            GodotInput.Handle(e);
+        }
+        static void Expect(string command)
+        {
+            string actual = LastRequest is [0x12, _, _, 0xc7, ..]
+                ? System.Text.Encoding.ASCII.GetString(LastRequest, 4, LastRequest.Length - 4).TrimEnd('\0') : null;
+            if (actual != command) throw new InvalidOperationException($"Flight expected {command}, got {actual}");
+            LastRequest = null;
+        }
+
+        bool reverse = profile.ReverseFlightPitch;
+        profile.ReverseFlightPitch = false;
+        Key(Godot.Key.Space, true);
+        Key(Godot.Key.Space, false);
+        Expect(FlightWire.Takeoff);
+        PacketHandlers.Handler.ParsePackets(NetClient.Socket, world, snapshot);
+        scene.UpdateFlightInput();
+        Expect(FlightWire.Control(FlightKeys.None));
+        if (!player.JumpBlocksMovement || UIManager.GetGump<FlightGump>() == null ||
+            player.Z + player.Offset.Z / 4 != player.Flight.Point.Z)
+            throw new InvalidOperationException("Flight movement, panel or full altitude");
+        Key(Godot.Key.Up, true);
+        Key(Godot.Key.Left, true);
+        scene.UpdateFlightInput();
+        Expect(FlightWire.Control(FlightKeys.Up | FlightKeys.Left));
+        profile.ReverseFlightPitch = true;
+        scene.UpdateFlightInput();
+        Expect(FlightWire.Control(FlightKeys.Down | FlightKeys.Left));
+        GodotInput.ReleaseHeldKeys();
+        scene.UpdateFlightInput();
+        Expect(FlightWire.Control(FlightKeys.None));
+        Key(Godot.Key.Space, true);
+        Key(Godot.Key.Space, false);
+        scene.UpdateFlightInput();
+        Expect(FlightWire.Control(FlightKeys.Flap));
+        Key(Godot.Key.Escape, true);
+        Key(Godot.Key.Escape, false);
+        scene.UpdateFlightInput();
+        Expect(FlightWire.Control(FlightKeys.Land));
+        profile.ReverseFlightPitch = reverse;
+        var landed = new FlightFrame(new JumpPoint(player.X * CharacterJump.TileDistance,
+            player.Y * CharacterJump.TileDistance, 0), player.FineFacing, 0, 0, 0, false, false);
+        PacketHandlers.Handler.ParsePackets(NetClient.Socket, world, FlightWire.Encode(player.Serial, landed));
+        scene.UpdateFlightInput();
+        if (player.Flight.Active || player.JumpBlocksMovement || player.Offset.Z != 0 ||
+            UIManager.GetGump<FlightGump>() is { IsDisposed: false })
+            throw new InvalidOperationException("Landing did not return to ordinary movement");
+        Godot.GD.Print("[UOHD] Flight controls passed.");
     }
 
     private static void CheckControls(World world, ShipHelmGump helm)
