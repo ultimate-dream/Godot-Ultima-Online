@@ -497,7 +497,7 @@ namespace GUO.Renderer.Uohd.Skeletal
             }
         }
 
-        private static Vector3[] ComputeNormals(Vector3[] positions, int[] indices)
+        internal static Vector3[] ComputeNormals(Vector3[] positions, int[] indices)
         {
             var normals = new Vector3[positions.Length];
 

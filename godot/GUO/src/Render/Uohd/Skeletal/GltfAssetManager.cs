@@ -592,6 +592,7 @@ namespace GUO.Renderer.Uohd.Skeletal
     // A loaded .glb: its skeleton, animations by UO action, meshes and camera.
     internal sealed class GltfModel
     {
+        internal bool IsAngelWings;
         public string Path;
         internal EquipmentMotion HeldMotion;
         internal Lazy<string> SourceDigest;

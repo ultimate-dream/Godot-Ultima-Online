@@ -65,7 +65,7 @@ internal sealed partial class WorldView
         _height = _lie = _pivot = 0;
         _atHelm = false;
         _relief = m is Crew { Resting: true };
-        if (!m.IsHuman || m.IsMounted || m.IsDead || m.IsFlying || m.IsJumping || !body.Clips.ContainsKey(25)) return m.FineFacing;
+        if (!m.IsHuman || m.IsMounted || m.IsDead || m.IsFlying || m.Flight.Active || m.IsJumping || !body.Clips.ContainsKey(25)) return m.FineFacing;
         if (m is Crew || track?.State.Pilot == m.Serial)
         {
             _atHelm = true;

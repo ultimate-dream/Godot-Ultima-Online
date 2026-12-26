@@ -148,6 +148,10 @@ internal sealed partial class WorldView
         bool aboard = _deck.TryGetValue(mobile, out var deck);
         var track = aboard ? mobile.World.Ships.Find(mobile is Crew crew ? crew.Helm : mobile) : null;
         float viewYaw = _yaw - Mathf.RadToDeg(track?.Yaw ?? 0);
+        if (!mobile.Flight.Active && (mobile.Steps.Count != 0 || mobile.AnimationFromServer || mobile.IsJumping))
+            mobile.FlightMotion.Interrupt(Time.Ticks);
+        var flight = mobile.IsDead || mobile.IsMounted || mobile.FlightStrike ? default : mobile.FlightMotion.Sample(Time.Ticks);
+        bool flightClips;
         bool jumping = mobile.TryGetJumpFrame(out byte jumpAction, out byte jump);
         try
         {
@@ -158,6 +162,10 @@ internal sealed partial class WorldView
             bool dancing = mobile.TryGetDanceFrame(out byte dance, out danceFrame);
             if (dancing) action = dance;
             if (jumping && saddle == null && body.Clips.ContainsKey(jumpAction)) action = jumpAction;
+            flightClips = flight.Action != 0 && body.Clips.ContainsKey(FlightPose.Glide) &&
+                body.Clips.ContainsKey(FlightPose.Launch) && body.Clips.ContainsKey(FlightPose.Land) &&
+                body.Clips.ContainsKey(FlightPose.Beat);
+            if (flightClips && mobile.Flight.Active) action = flight.Action;
             facing = ResolveSeat(mobile, body, track);
             if (dancing) facing = mobile.DanceFacing;
             if (jumping) facing = mobile.JumpFacing;
@@ -185,6 +193,8 @@ internal sealed partial class WorldView
         _actorCenter += _restShift;
         // glTF +Z faces the classic camera at fine heading 6 (south-east).
         float turn = (8 - facing - _pivot) * MathF.PI / 8;
+        if (mobile.Flight.Active)
+            turn -= Mathf.DegToRad(MathF.IEEERemainder(mobile.FlightHeading - facing * 22.5f, 360));
         Basis basis = new(Vector3.Up, turn);
         if (aboard) basis = deck.Rotation * basis;
         Matrix lightView = Matrix.CreateRotationY(turn + Mathf.DegToRad(viewYaw - 90));
@@ -238,7 +248,7 @@ internal sealed partial class WorldView
         }
         var key = new MobilePixels.Key(body, mount, action, frame, mountAction, mountFrame, facing, viewYaw, _mode,
             mobile.Hue, saddle?.Hue ?? 0, highlight, !_atHelm && mobile.FindItemByLayer(Layer.TwoHanded) is { ItemData.IsLight: true }, helm);
-        bool reusable = !jumping && !loop && (!Resting && !aboard || helm.Boat != 0);
+        bool reusable = !body.IsCreature && flight.Action == 0 && !mobile.Flight.Active && !jumping && !loop && (!Resting && !aboard || helm.Boat != 0);
         if (_pixels.Begin(this, mobile, key, reusable, out int height))
             return FinishPose(mobile, height, true);
         _seatLift = 0;
@@ -277,6 +287,19 @@ internal sealed partial class WorldView
                 if (gear.Layer is 1 or 2 && gear.Model.HeldMotion is { } motion && motion.Matches(body, action))
                     clip = motion.Apply(clip, body, action);
         Pose(body, action, frame, loop, ref _globals, clip);
+        if (flightClips) PoseFlight(body, flight);
+        else if (mobile.WearingAngelWings && flight.Action != 0)
+            AngelWings.Bank(body.Skeleton, _globals, flight, false);
+        if (body.IsCreature && !aboard && !mobile.IsDead && !jumping && mobile.World.Map != null)
+        {
+            float plant = CreaturePlant.Weight(flight, mobile.Flight.Active, mobile.FlightMotion.Perched);
+            if (plant > 0)
+            {
+                _ground.Capture(mobile, body, false);
+                CreaturePlant.Apply(body, _ground, _locals, _globals, mobile.Steps.Count != 0 || mobile.AnimationFromServer, plant);
+            }
+        }
+        if (flightClips) flight.Apply(body.Skeleton, _globals, false);
         if (_sit > 0)
         {
             float lift = _height == 0 ? RestPoseMath.SeatTranslationY(_sit) : ChairPose.Translation(_height, body.Camera.PixelsPerMeter, _sit);
@@ -346,6 +369,12 @@ internal sealed partial class WorldView
                 // Both hands grip the tiller. Keep equipment on the character
                 // but omit held meshes until the pilot stands up.
                 if (_atHelm && layer is Layer.OneHanded or Layer.TwoHanded) continue;
+                if (layer == Layer.Cloak && mobile.WearingAngelWings && body.Skeleton.Index.ContainsKey("spine_03"))
+                {
+                    var wings = AngelWings.Model(body, AngelWings.Frame(mobile));
+                    _outfit.Add(new(wings, (int)layer, 0, false, false));
+                    continue;
+                }
                 var item = mobile.FindItemByLayer(layer);
                 if (item == null || item.ItemData.AnimID == 0 || Mobile.IsCovered(mobile, layer) ||
                     mobile.IsDead && layer is Layer.Hair or Layer.Beard) continue;
@@ -364,6 +393,46 @@ internal sealed partial class WorldView
                 _outfit.Add(new(model, layer, hue, false, false));
             }
         return true;
+    }
+
+    private readonly CreatureGround _ground = new();
+    private Matrix[] _flightLayer = [], _landingBase = [];
+
+    private void PoseFlight(GltfModel body, FlightPose flight)
+    {
+        var rig = body.Skeleton;
+        int n = rig.Names.Length;
+        if (_flightLayer.Length < n) _flightLayer = new Matrix[n];
+        if (flight.Weight < 1)
+        {
+            if (_landingBase.Length < n) _landingBase = new Matrix[n];
+            Array.Copy(_locals, _landingBase, n);
+        }
+
+        Span<(byte Action, float Frame, float Weight)> layers = stackalloc (byte, float, float)[FlightPose.MaxLayers];
+        int count = flight.Layers(layers);
+        for (int i = 0; i < count; i++)
+        {
+            var layer = layers[i];
+            body.Clips[layer.Action].Sample(rig, layer.Frame, i == 0 ? _locals : _flightLayer);
+            if (i > 0) Blend(_flightLayer, layer.Weight);
+        }
+        if (flight.Weight < 1) Blend(_landingBase, 1 - flight.Weight);
+        rig.Globals(_locals, _globals);
+        FlightLimbs.Apply(rig, _locals, _globals, flight);
+
+        void Blend(Matrix[] next, float weight)
+        {
+            for (int i = 0; i < n; i++)
+            {
+                if (Matrix.Decompose(_locals[i], out var sa, out var ra, out var ta) &&
+                    Matrix.Decompose(next[i], out var sb, out var rb, out var tb))
+                    _locals[i] = Matrix.CreateScale(Point3.Lerp(sa, sb, weight)) *
+                        Matrix.CreateFromQuaternion(System.Numerics.Quaternion.Slerp(ra, rb, weight)) *
+                        Matrix.CreateTranslation(Point3.Lerp(ta, tb, weight));
+                else _locals[i] = Matrix.Lerp(_locals[i], next[i], weight);
+            }
+        }
     }
 
     private void Pose(GltfModel model, byte action, float frame, bool loop, ref Matrix[] globals, Clip clip = null)

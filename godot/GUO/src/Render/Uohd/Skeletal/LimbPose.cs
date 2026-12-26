@@ -16,7 +16,7 @@ internal static class LimbPose
         float lower = Vector3.Distance(world[mid].Translation, world[end].Translation);
         Aim(root, mid, Joint(target - start, upper, lower, pole));
         Aim(mid, end, target - world[mid].Translation);
-        Aim(end, tip, direction);
+        if (tip >= 0) Aim(end, tip, direction);
 
         void Aim(int joint, int child, Vector3 to)
         {

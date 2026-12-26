@@ -120,7 +120,7 @@ internal sealed partial class WorldView
                 or 12 or 46 or 49 or 59 or 60 or 61 or 62 or 105 or 106 or 172 or 180 or 797 or 798 ? 4 : 8;
             // Repartition the same samples onto a finer grid at close zoom.
             // This must apply to every layer and to cached pixel coordinates.
-            _resolution = world._magnifyMobiles ? 2 : 1;
+            _resolution = world._magnifyMobiles || mobile.Flight.Active && mobile == mobile.World.Player ? 2 : 1;
             _samples /= _resolution;
             if (_index.Length < Size * Size) _index = new int[Size * Size];
             _mount.Width = _body.Width = 0;
