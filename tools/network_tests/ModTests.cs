@@ -214,10 +214,10 @@ static class ModTests
         {
             string src = Path.Combine(SourceDir(), "..", "..", "godot", "GUO", "src");
             // Read wire constants for subsystems the standalone harness doesn't link.
-            ushort WireCommand(string directory, string file)
+            ushort WireCommand(string file)
             {
-                string source = File.ReadAllText(Path.Combine(src, "Game", directory, file));
-                var match = Regex.Match(source, @"public const ushort Subcommand\s*=\s*0x([0-9a-fA-F]+);");
+                string source = File.ReadAllText(Path.Combine(src, file));
+                var match = Regex.Match(source, @"public const (?:byte|ushort) Subcommand\s*=\s*0x([0-9a-fA-F]+);");
                 if (!match.Success) throw new InvalidDataException($"Missing Subcommand in {file}");
                 return Convert.ToUInt16(match.Groups[1].Value, 16);
             }
@@ -228,10 +228,12 @@ static class ModTests
             var cases = Regex.Matches(handlers.Substring(start, end - start), @"^ {16}case ([\w.]+):", RegexOptions.Multiline)
                 .Select(x => x.Groups[1].Value switch
                 {
-                    "Uohd.BedPose.BedWire.Subcommand" => WireCommand("BedPose", "BedWire.cs"),
-                    "Uohd.Celestial.WorldClockWire.Subcommand" => WireCommand("Data", "WorldClock.cs"),
-                    "Uohd.Enclosures.EnclosureWire.Subcommand" => WireCommand("Enclosures", "EnclosureWire.cs"),
-                    "Uohd.Physics.JumpWire.Subcommand" => WireCommand("Physics", "CharacterJump.cs"),
+                    "Uohd.BedPose.BedWire.Subcommand" => WireCommand("Game/BedPose/BedWire.cs"),
+                    "Uohd.Celestial.WorldClockWire.Subcommand" => WireCommand("Game/Data/WorldClock.cs"),
+                    "Uohd.Enclosures.EnclosureWire.Subcommand" => WireCommand("Game/Enclosures/EnclosureWire.cs"),
+                    "Uohd.Physics.JumpWire.Subcommand" => WireCommand("Game/Physics/CharacterJump.cs"),
+                    "Uohd.Physics.FlightWire.Subcommand" => WireCommand("Game/Physics/FlightWire.cs"),
+                    "FixtureWire.Subcommand" => WireCommand("Network/FixtureWire.cs"),
                     "Uohd.Dances.DanceWire.Subcommand" => Uohd.Dances.DanceWire.Subcommand,
                     "Uohd.Ships.ShipSnapshot.Command" => Uohd.Ships.ShipSnapshot.Command,
                     var value when value.StartsWith("0x") => Convert.ToUInt16(value, 16),
