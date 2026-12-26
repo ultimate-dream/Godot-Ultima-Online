@@ -34,7 +34,7 @@ internal sealed partial class WorldView : IDisposable
         CanvasItemDefaultTextureFilter = Viewport.DefaultCanvasItemTextureFilter.Nearest
     };
     private readonly Node3D _root = new();
-    private readonly Camera3D _camera = new() { Fov = 30, Near = .1f, Far = 320 };
+    private readonly Camera3D _camera = new() { Fov = 30, Near = .1f, Far = 1024 };
     private Vector3 _daylight = Vector3.One;
     private readonly Godot.Environment _sky = new()
     {
@@ -91,11 +91,72 @@ internal sealed partial class WorldView : IDisposable
         return new(o.X + .5f + (x + y) / 44, (o.Z + o.Offset.Z / 4) * Height, o.Y + .5f + (y - x) / 44);
     }
 
+    private readonly ChaseCamera _chase = new();
+    private float _chaseZoom;
+    private Point _lookStart;
+    private bool _looking;
+    internal bool Chasing => _chase.Active;
+
+    internal bool LookAround()
+    {
+        if (!Chasing || Client.Game.UO.GameCursor.ItemHold.Enabled) return false;
+        _lookStart = Mouse.Position;
+        return _looking = true;
+    }
+
+    internal void ChaseZoom(bool up) => _chaseZoom *= up ? 1.1f : 1 / 1.1f;
+
+    private void FollowSubject(Mobile player, Camera camera, Vector2I size)
+    {
+#if DEBUG
+        if (Host.UohdShot.FixedCamera) return;
+#endif
+        var ships = player.World.Ships;
+        ChaseCamera.Subject subject = default;
+        if (player.Flight.Active)
+        {
+            var flight = player.Flight;
+            bool large = player.Graphic is 12 or 49 or 59 or 60 or 61 or 62 or 104;
+            subject = new(ChaseMode.Flight, player.FlightHeading, _target + Vector3.Up * (large ? 2.6f : 2.15f),
+                flight.Speed, flight.Pitch, flight.Roll, large);
+        }
+        else if (ships.Piloting || player.IsDrivingBoat)
+        {
+            var ship = ships.Find(player);
+            float heading = ship?.PoseHeading / 10f ?? player.FineFacing * 22.5f;
+            var centre = ship != null && player.World.Items.Get(ship.State.Boat) is { } root
+                ? new Vector3(ship.PoseX, root.Z * Height, ship.PoseY) : _target;
+            var (sin, cos) = MathF.SinCos(Mathf.DegToRad(heading));
+            bool moving = ship == null || Math.Abs(ship.ToX - ship.FromX) + Math.Abs(ship.ToY - ship.FromY) > .001f;
+            subject = new(ChaseMode.Helm, heading, centre + new Vector3(sin, 4.4f, -cos), moving ? 1 : 0);
+        }
+        if (!Chasing && subject.Mode == ChaseMode.None) return;
+
+        _looking &= Mouse.MButtonPressed;
+        if (_looking)
+        {
+            var delta = Mouse.Position - _lookStart;
+            Yaw -= delta.X * .3f;
+            _pitch = Math.Clamp(_pitch + delta.Y * .3f, -65, 85);
+            _lookStart = Mouse.Position;
+        }
+        bool perspective = _mode == WorldProjection.Perspective;
+        float pitch = perspective ? (Chasing ? _chase.Saved.Pitch : _pitch) : _mode == WorldProjection.Classic ? 45 : 26.565f;
+        float zoom = perspective ? 1.25f / camera.Zoom : 24.853f * Pixels / (size.Y * camera.Zoom);
+        var view = new ChaseCamera.View(_yaw, _pitch, Chasing ? _chaseZoom : zoom, _camera.Fov, perspective, false, null);
+        var orbit = _chase.Step(view, subject, _target, pitch, zoom, Time.Delta, _looking);
+        (_yaw, _pitch, _chaseZoom, _camera.Fov) = (orbit.Yaw, orbit.Pitch, orbit.Zoom, orbit.Fov);
+        if (!Chasing) return;
+        _target = _chase.Focus;
+        _mode = WorldProjection.Perspective;
+    }
+
     private void Follow(Mobile player, Camera camera, Vector2I size)
     {
         _viewport.Size = size;
         _target = _helmTarget ?? Position(player);
         if (player.IsJumping) _target.Y += (player.CameraVerticalOffset - player.Offset.Z) / Pixels;
+        FollowSubject(player, camera, size);
         float yaw = Mathf.DegToRad(_yaw);
         _right = new Vector3(MathF.Sin(yaw), 0, -MathF.Cos(yaw));
         _back = new Vector3(MathF.Cos(yaw), 0, MathF.Sin(yaw));
@@ -128,11 +189,11 @@ internal sealed partial class WorldView : IDisposable
         if (perspective)
         {
             _camera.Projection = Camera3D.ProjectionType.Perspective;
-            float zoom = 1.25f / camera.Zoom;
+            float zoom = Chasing ? _chaseZoom : 1.25f / camera.Zoom;
 #if DEBUG
             zoom = Host.UohdShot.CameraZoom ?? zoom;
 #endif
-            distance = 24.853f / (2 * Math.Max(.1f, zoom) * MathF.Tan(Mathf.DegToRad(15)));
+            distance = 24.853f / (2 * Math.Max(.1f, zoom) * MathF.Tan(Mathf.DegToRad(_camera.Fov / 2)));
         }
         else
         {
@@ -141,11 +202,15 @@ internal sealed partial class WorldView : IDisposable
         }
         _camera.Position = (_back * cos + Vector3.Up * MathF.Sin(pitch)) * distance;
         _camera.LookAt(Vector3.Zero);
+        if (Chasing) _camera.RotateObjectLocal(Vector3.Back, -Mathf.DegToRad(_chase.Roll));
         // In classic projection every diamond edge passes through a row
         // of pixel centres. Keep that tie off the sample grid on both
         // sides of the aligned yaw, without crossing a texel centre.
         if (_mode == WorldProjection.Classic) _camera.Position += _right * (.125f / Pixels);
     }
+
+    internal bool PointsBelowHorizon(Camera camera) => _mode == WorldProjection.Perspective &&
+        _camera.ProjectRayNormal(new Vector2(Mouse.Position.X - camera.Bounds.X, Mouse.Position.Y - camera.Bounds.Y)).Y < 0;
 
     private (Vector3 Origin, Vector3 Direction) Ray(Vector2 pixel)
     {
@@ -260,7 +325,7 @@ internal sealed partial class WorldView : IDisposable
         _sources.Clear();
         _mobiles.Clear();
         int objects = Gather(world, profile, maxZ, maxGround, hideRoofs);
-        UpdateSky(_mode == WorldProjection.Perspective ? cycle : null);
+        UpdateSky(world, _mode == WorldProjection.Perspective ? cycle : null);
 #if DEBUG
         if (_frame == 16 && Host.UohdShot.CheckSeams) CheckTileSeams();
         if (_frame == 16 && Host.UohdShot.RoofCheck == "vesper") CheckGableSurface();
@@ -340,6 +405,8 @@ internal sealed partial class WorldView : IDisposable
     public void Dispose()
     {
         _dynamic.Dispose();
+        _coalPage?.Dispose();
+        _giftPage?.Dispose();
         foreach (var chunk in _chunks.Values) chunk.Dispose();
         foreach (var surface in _actors.Values) surface.Dispose();
         DisposeModels();

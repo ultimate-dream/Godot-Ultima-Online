@@ -163,6 +163,7 @@ namespace GUO.Game.UI.Gumps
 
         private void SelectView(int mode)
         {
+            if (Client.Game.GetScene<GameScene>()?.WorldView?.Chasing == true) return;
             ProfileManager.CurrentProfile.UohdView = mode;
             CameraDial.SnapCurrentView();
             UIManager.GetGump<OptionsGump>()?.SyncViewMode();

@@ -33,7 +33,9 @@
     <!-- Optional workspace UI artwork. Standalone GUO builds retain the stock gump fallbacks. -->
     <UohdArt Include="$(UohdArtRoot)/Camera/camera_case.png;$(UohdArtRoot)/Camera/orbit_marker.png" />
     <UohdArt Include="$(UohdArtRoot)/Ships/helm.png;$(UohdArtRoot)/Ships/needle.png" />
-    <UohdArt Include="$(UohdArtRoot)/../../ClassicUO.Renderer/textures/sky_clouds.png;$(UohdArtRoot)/../../ClassicUO.Renderer/textures/moon_albedo.png" />
+    <UohdArt Include="$(UohdArtRoot)/../../ClassicUO.Renderer/textures/moon_albedo.png" />
+    <!-- The flight HUD and cloud volume require the matching UOHD charts. -->
+    <UohdArt Include="../art/uohd/pilot.png;../art/uohd/sky_clouds.png" />
     <EmbeddedResource Include="@(UohdArt->Exists())">
       <LogicalName>uohd/%(Filename)%(Extension)</LogicalName>
     </EmbeddedResource>

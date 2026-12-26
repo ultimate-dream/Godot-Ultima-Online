@@ -19,6 +19,7 @@ uniform vec3 glow;
 uniform vec3 cloud_shade;
 uniform vec3 cloud_light;
 uniform float wind;
+uniform vec3 sky_eye;
 uniform float horizon_z;
 
 varying vec3 sky_ray;
@@ -77,22 +78,58 @@ vec3 sky_stars(vec3 ray, float edge) {
         * (star * step(0.87, grain.x) * mix(0.31, 0.78, grain.w));
 }
 
-vec3 dither_sky(vec3 color, vec2 pixel) {
-    // ClassicUO's RGB555 gradient with a 4x4 Bayer threshold.
-    vec2 low = floor(fract(pixel * 0.5) * 2.0);
-    vec2 high = floor(fract(pixel * 0.25) * 2.0);
-    float low_rank = 2.0 * abs(low.x - low.y) + low.y;
-    float high_rank = 2.0 * abs(high.x - high.y) + high.y;
-    float threshold = (4.0 * low_rank + high_rank + 0.5) / 16.0;
-    vec3 rgb = clamp(color, vec3(0.0), vec3(1.0));
-    return mix(rgb, floor(rgb * 31.0 + threshold) / 31.0, 0.7);
+float sky_noise(vec2 pixel) {
+    vec3 p = fract(pixel.xyx * 0.1031);
+    p += dot(p, p.yzx + 33.33);
+    return fract((p.x + p.y) * p.z) - 0.5;
+}
+
+// Intersect two curved cloud layers in map coordinates. Even grazing rays
+// cross both shells and the bank stays over the same tiles during a climb.
+float shell_distance(float z, float height) {
+    float along = 1450.0 * z;
+    return sqrt(along * along + 2900.0 * height + height * height) - along;
+}
+
+vec4 cloud_bank(vec3 ray, float jitter) {
+    float base = max(12.0, 90.0 - sky_eye.z);
+    float start = shell_distance(ray.z, base);
+    float finish = shell_distance(ray.z, base + 32.0);
+    vec2 uv = (sky_eye.xy + ray.xy * start) / 680.0 - wind * vec2(2.0, 1.0);
+    vec2 span = ray.xy * ((finish - start) / 680.0);
+    vec2 sunward = sun.xy * (9.0 / 680.0);
+    float silver = pow(clamp(dot(ray, sun), 0.0, 1.0), 4.0);
+    float opacity = 0.0;
+    float tone = 0.0;
+    vec2 detail = textureLod(clouds, (uv + span * 0.286) * 6.0, 0.0).gb - vec2(0.5, 0.1);
+    uv += detail * 0.006;
+    for (int i = 0; i < 24; i++) {
+        float t = (float(i) + 0.5 + jitter * 0.85) / 24.0;
+        float h = t * (0.55 + 0.45 * t);
+        vec2 p = uv + span * h;
+        vec2 shape = textureLod(clouds, p, 0.0).rg;
+        float density = smoothstep(0.0, 0.25, shape.r - h + 0.04)
+            * smoothstep(-0.04, 0.13, h - 0.16 * (1.0 - shape.g));
+        float cover = textureLod(clouds, p + sunward, 0.0).r;
+        float lit = smoothstep(-0.24, 0.16, h + 0.24 * sun.z - cover);
+        float rim = 1.0 - smoothstep(0.0, 0.42, shape.r - h);
+        float shade = clamp(0.1 + 0.36 * h + 0.24 * shape.g + 0.48 * lit +
+            rim * (0.21 + silver * 0.32) + detail.x * 0.12, 0.0, 1.0);
+        float contribution = (1.0 - opacity) * density * 0.30 * (0.55 + 0.9 * t);
+        tone += contribution * shade;
+        opacity += contribution;
+        if (opacity > 0.985) break;
+    }
+    return vec4(mix(cloud_shade, cloud_light, tone / max(0.001, opacity)), opacity);
 }
 
 void fragment() {
     vec3 ray = normalize(sky_ray);
     float edge = max(length(dFdx(ray)), length(dFdy(ray)));
     float daylight = smoothstep(-0.16, 0.20, sun.z);
-    vec3 color = sky_color;
+    vec2 pixel = SCREEN_UV * VIEWPORT_SIZE;
+    float elevation = ray.z - horizon_z;
+    vec3 color = mix(horizon, sky_color, smoothstep(0.0, 0.155, elevation));
     if (sun.z < -0.035 && cloud_fade > 0.02)
         color += sky_stars(ray, edge) * (1.0 - smoothstep(-0.26, -0.035, sun.z)) * cloud_fade;
 
@@ -104,20 +141,15 @@ void fragment() {
     color = mix(color, moon.rgb, moon.a * (1.0 - 0.75 * daylight));
 
     float transmission = 1.0;
-    if (cloud_fade > 0.001) {
-        // Integral repeats keep the clouds seamless as the camera turns.
-        float turn = atan(ray.y, ray.x) * 0.15915494;
-        float elevation = asin(clamp(ray.z, -1.0, 1.0));
-        vec2 far_uv = vec2(6.0 * turn + 0.31 * elevation, 2.3 * elevation + 0.23);
-        vec2 near_uv = vec2(7.0 * turn, 1.75 * elevation + 0.51);
-        float cirrus = textureLod(clouds, far_uv + wind * vec2(1.0, -1.0), 0.0).b;
-        vec2 near_cloud = textureLod(clouds, near_uv - wind * vec2(2.0, 1.0), 0.0).rg;
-        float polar_fade = 1.0 - smoothstep(0.91, 0.999, ray.z);
-        float high_fade = smoothstep(0.055, 0.16, ray.z - horizon_z);
-        float far_opacity = cirrus * high_fade * polar_fade * 0.68;
-        float near_opacity = near_cloud.r * cloud_fade * polar_fade * 0.93;
-        color = mix(color, mix(cloud_shade, cloud_light, 0.76), far_opacity);
-        color = mix(color, mix(cloud_shade, cloud_light, near_cloud.g), near_opacity);
+    if (elevation > 0.0) {
+        vec2 high = (sky_eye.xy + ray.xy * shell_distance(ray.z, max(36.0, 170.0 - sky_eye.z))) / 1150.0;
+        float cirrus = textureLod(clouds, high - wind, 0.0).b;
+        vec4 cloud = cloud_bank(ray, sky_noise(pixel));
+        float fade = smoothstep(0.0, 0.12, elevation);
+        float far_opacity = cirrus * fade * 0.52;
+        float near_opacity = cloud.a * mix(0.64, 1.0, smoothstep(0.0, 0.32, elevation)) * fade;
+        color = mix(color, mix(cloud_shade, cloud_light, 0.78), far_opacity);
+        color = mix(color, cloud.rgb, near_opacity);
         transmission = (1.0 - far_opacity) * (1.0 - near_opacity);
     }
 
@@ -139,7 +171,7 @@ void fragment() {
         color = mix(color, mix(amber, ivory, 0.54), disk * resolved * visibility * 0.83);
     }
 
-    vec3 rgb = dither_sky(color, SCREEN_UV * VIEWPORT_SIZE);
+    vec3 rgb = clamp(color + sky_noise(pixel.yx + 17.0) / 255.0, vec3(0.0), vec3(1.0));
     ALBEDO = OUTPUT_IS_SRGB ? rgb : mix(rgb / 12.92, pow((rgb + 0.055) / 1.055, vec3(2.4)),
         greaterThan(rgb, vec3(0.04045)));
 }

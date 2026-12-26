@@ -13,7 +13,7 @@ namespace GUO.Game.UI.Gumps
     {
         private const float MaxPitch = 80;
         private static WorldView View => Client.Game.GetScene<GameScene>()?.WorldView;
-        private static bool Perspective => WorldView.Mode(ProfileManager.CurrentProfile) == WorldProjection.Perspective;
+        private static bool Perspective => View?.Chasing == true || WorldView.Mode(ProfileManager.CurrentProfile) == WorldProjection.Perspective;
         private readonly Texture2D _marker = UohdGumpArt.Load("Camera/orbit_marker.png");
 
         internal CameraDial()

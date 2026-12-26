@@ -188,6 +188,13 @@ void fragment() {
     // space. Apply it once, including on already shaded mobile pixels.
     vec3 ambient = !shaded || daylight.x >= 1.0 ? rgb : scene_rgb(display_rgb(rgb) * daylight);
     EMISSION = mix(ambient, mobile ? rgb : rgb * (2.0 - rgb), glow);
+    vec4 horizon = texelFetch(light_data, ivec2(2, textureSize(light_data, 0).y - 1), 0);
+    if (horizon.a > 0.0) {
+        float range = length(scene_point.xz) * horizon.a;
+        float haze = smoothstep(0.34, 1.0, range) * (0.46 + 0.54 * smoothstep(0.88, 1.0, range));
+        EMISSION = mix(EMISSION, scene_rgb(horizon.rgb), haze);
+        ALBEDO *= 1.0 - haze;
+    }
     if (OUTPUT_IS_SRGB) {
         reflectance = ALBEDO;
         ALBEDO = vec3(1.0);

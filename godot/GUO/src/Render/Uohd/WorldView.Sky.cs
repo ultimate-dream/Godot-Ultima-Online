@@ -39,7 +39,17 @@ internal sealed partial class WorldView
     private ImageTexture _clouds, _moonAlbedo;
     private CelestialCycle.Frame? _lastSky;
 
-    private void UpdateSky(CelestialCycle.Frame? frame)
+    private Vector3 _horizonColor;
+
+    private void UpdateSky(GUO.Game.World world, CelestialCycle.Frame? frame)
+    {
+        UpdateDome(world, frame);
+        // Last light-data texel carries the haze color and inverse flight range.
+        float scale = frame != null && world.Player.Flight.Active ? 1f / _drawRadius : 0;
+        _lightImage.SetPixel(2, MaxLights + 2, new Color(_horizonColor.X, _horizonColor.Y, _horizonColor.Z, scale));
+    }
+
+    private void UpdateDome(GUO.Game.World world, CelestialCycle.Frame? frame)
     {
         if (frame is not { } sky)
         {
@@ -69,11 +79,17 @@ internal sealed partial class WorldView
         _dome.Visible = true;
         _dome.Position = _camera.Position;
         _domeMaterial.SetShaderParameter("horizon_z", SkyHorizon());
+        var eye = _target + _camera.Position;
+        _domeMaterial.SetShaderParameter("sky_eye", new Vector3(eye.X, eye.Z, eye.Y));
+        double minutes = world.CelestialClock.LocalMinutes(DateTime.UtcNow, world.MapIndex, 0);
+#if DEBUG
+        minutes = Host.UohdShot.CelestialMinutes ?? minutes;
+#endif
+        _domeMaterial.SetShaderParameter("wind", (float)(minutes % 1440 / 1440));
         if (_lastSky == sky) return;
         _lastSky = sky;
 
         _domeMaterial.SetShaderParameter("sun", new Vector3(sky.Sun.X, sky.Sun.Y, sky.Sun.Z));
-        _domeMaterial.SetShaderParameter("wind", sky.Hour / 24f);
         SetMoon("first_moon", "first_tint", sky.First);
         SetMoon("second_moon", "second_tint", sky.Second);
         SetMoon("third_moon", "third_tint", sky.Third);
@@ -84,7 +100,8 @@ internal sealed partial class WorldView
         var to = SkyKeys[next];
         float blend = (sky.Hour - from.Hour) / (to.Hour - from.Hour);
         Vector3 Mix(Vector3 a, Vector3 b) => a.Lerp(b, blend) / 255f;
-        _domeMaterial.SetShaderParameter("horizon", Mix(from.Horizon, to.Horizon));
+        _horizonColor = Mix(from.Horizon, to.Horizon);
+        _domeMaterial.SetShaderParameter("horizon", _horizonColor);
         _domeMaterial.SetShaderParameter("middle", Mix(from.Middle, to.Middle));
         _domeMaterial.SetShaderParameter("zenith", Mix(from.Zenith, to.Zenith));
         _domeMaterial.SetShaderParameter("glow", Mix(from.Glow, to.Glow));
@@ -114,12 +131,12 @@ internal sealed partial class WorldView
     // forward direction. In Godot, map east and south correspond to X and Z.
     private float SkyHorizon()
     {
-        float height = _camera.Position.Y;
+        float height = _camera.Position.Y + _flightHeight;
         if (height <= 0 || !_footprint.HasArea()) return 0;
         Vector3 eye = _target + _camera.Position;
         float exit = Math.Min(Exit(eye.X, -_back.X, _footprint.Position.X, _footprint.End.X),
                               Exit(eye.Z, -_back.Z, _footprint.Position.Y, _footprint.End.Y));
-        float reach = Math.Max(exit, 1);
+        float reach = Math.Clamp(exit, 1, _drawRadius + _camera.Position.Dot(_back));
         return -height / MathF.Sqrt(height * height + reach * reach);
 
         static float Exit(float start, float step, int lo, int hi) =>
