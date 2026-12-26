@@ -300,15 +300,12 @@ internal sealed partial class WorldView
     {
         if (!WorldModelRenderer.TryGetLightGeometry(owner, out var model)) return false;
         WorldModel extra = null;
-        if (roof)
-        {
-            if (_mode == WorldProjection.Perspective) model = WorldModelRoofCourses.ForPerspective(model);
-        }
-        else if (batch.RegisterRoofs)
+        if (batch.RegisterRoofs)
         {
             model = WorldModelRoofSupport.FitToRoof(owner, model);
             extra = WorldModelRoofSupport.SupportFor(owner);
         }
+        if (roof && batch.RegisterRoofs) model = WorldModelRoofCourses.ForPerspective(model);
 
         // A gable can borrow a different atlas from the wall. Resolve both
         // before drawing so a missing page leaves the original model intact.
@@ -332,8 +329,10 @@ internal sealed partial class WorldView
         {
             if (part.Indices.Length == 0) return;
             var surface = Surface(batch.Surfaces, texture, emitter);
-            WorldModels.Append(surface, part, at, hue);
-            if (roof) JoinRoof(surface, owner, part, at, hue);
+            var tint = hue;
+            if (roof && part != extra) tint.Y += WorldSurface.RoofFace;
+            WorldModels.Append(surface, part, at, tint);
+            if (roof && part != extra) JoinRoof(surface, owner, part, at, tint);
             surface.Finish(owner);
         }
     }

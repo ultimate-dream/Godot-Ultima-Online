@@ -197,7 +197,22 @@ internal sealed partial class WorldView
         for (int x = 0; x < 48; x++)
         {
             var color = image.GetPixel(origin.X + x, origin.Y + y);
-            if (color.R > 120f / 255 && color.R - color.B < 45f / 255) plaster++;
+            if (color.R <= 120f / 255 || color.R - color.B >= 45f / 255) continue;
+            // Pale highlights on the shingles also pass the color threshold.
+            // Only discount one if the frontmost triangle is the roof itself.
+            var (eye, ray) = Ray(new Vector2(origin.X + x + .5f, origin.Y + y + .5f));
+            float scale = 1 / (_stretch * ray).Dot(-_camera.Basis.Z);
+            GameObject hit = null;
+            float nearest = float.PositiveInfinity;
+            bool roof = false;
+            foreach (var batch in _chunks.Values)
+            foreach (var surface in batch.Surfaces.Values)
+            {
+                float previous = nearest;
+                bool face = surface.Pick(eye, ray, ref nearest, ref hit, scale);
+                if (nearest < previous) roof = face;
+            }
+            if (!roof) plaster++;
         }
         if (plaster == 0) GD.Print("[UOHD] Gable surface check passed.");
         else

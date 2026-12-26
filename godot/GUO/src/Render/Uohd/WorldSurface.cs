@@ -28,6 +28,9 @@ internal sealed class WorldSurface : IDisposable
     private Vector2? _atlasSize;
     internal Vector2 AtlasSize(Texture2D atlas) => _atlasSize ??= atlas.GetSize();
     internal const int SingleSided = 16;
+    // Packed pages do not use terrain's diamond bit. Identify actual roof
+    // faces separately from gable patches owned by the same roof object.
+    internal const int RoofFace = 32;
     // Low seven bits and the fraction of UV2.y belong to the material.
     // Keep this encoding in sync with world.gdshader.
     private const int DepthCode = 128;
@@ -195,10 +198,11 @@ internal sealed class WorldSurface : IDisposable
         if (_mask == null) _hues.Clear();
     }
 
-    internal void Pick(Vector3 origin, Vector3 ray, ref float nearest, ref GameObject hit, float rayScale = 1)
+    internal bool Pick(Vector3 origin, Vector3 ray, ref float nearest, ref GameObject hit, float rayScale = 1)
     {
-        var end = origin + ray * MathF.Min(320, nearest + (CanopyRank + MaxRank) * DepthStep * rayScale);
-        if (!_bounds.IntersectsSegment(origin, end)) return;
+        var end = origin + ray * MathF.Min(1024, nearest + (CanopyRank + MaxRank) * DepthStep * rayScale);
+        if (!_bounds.IntersectsSegment(origin, end)) return false;
+        bool roof = false;
         foreach (var part in _parts)
         {
             if (!part.Bounds.IntersectsSegment(origin, end)) continue;
@@ -231,10 +235,12 @@ internal sealed class WorldSurface : IDisposable
                     var pixel = (Vector2I)(uv * sprite.Texture.GetSize());
                     if (!Client.Game.UO.Arts.PixelCheck(id, pixel.X - sprite.UV.X, pixel.Y - sprite.UV.Y)) continue;
                 }
+                roof = _mask != null && ((int)_hues[a].Y & RoofFace) != 0;
                 hit = part.Owner;
                 nearest = t;
             }
         }
+        return roof;
     }
 
     public void Dispose()
