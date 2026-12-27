@@ -29,6 +29,7 @@ internal static class FlightLimbs
         if (weight <= 0) return;
         float climb = Ease(pose.Pitch / 70);
         float dive = Ease(-pose.Pitch / 70);
+        bool trailing = rig.TrailingFlightLegs;
         if (rig.Index.ContainsKey("Fore_Foot_L"))
         {
             // Fold the wrists under the breast. On a pull-up the hind legs
@@ -37,8 +38,20 @@ internal static class FlightLimbs
             float narrow = 4 + 2 * dive - 4 * climb;
             float wrist = -6 - 5 * dive + 13 * climb;
             float curl = 48 + 22 * dive - 38 * climb;
-            Bend("Fore_Foot_L", curl);
-            Bend("Fore_Foot_R", curl);
+            // Older clips point the hind toes forward. On the new clips the
+            // artist has already extended them, so counter the hip pitch and
+            // preserve the gap between the inside claw and the moving tail.
+            float foreCurl = curl;
+            if (trailing)
+            {
+                hip = 4 * dive - 9 * climb;
+                narrow = -1 + dive - 3 * climb;
+                curl = -hip + 3 * dive - 7 * climb;
+                wrist = -3 * dive + 7 * climb;
+                foreCurl = 5 * dive - 9 * climb;
+            }
+            Bend("Fore_Foot_L", foreCurl);
+            Bend("Fore_Foot_R", foreCurl);
             Bend("Fore_Shin_L", wrist);
             Bend("Fore_Shin_R", wrist);
             Bend("Hind_Foot_L", curl);
@@ -50,11 +63,11 @@ internal static class FlightLimbs
         {
             // Keep some of the stagger in the original hand tracks. Let the
             // arms open on climbs and sweep close on a dive.
-            float sweep = weight * (.82f + .14f * dive - .22f * climb);
+            float sweep = weight * (trailing ? .32f + .32f * dive - .18f * climb : .82f + .14f * dive - .22f * climb);
             Arm("Bone_022", "Bone_021", "Bone_020", 1);
             Arm("Bone_026", "Bone_025", "Bone_024", -1);
             // Unfold the daemon's zigzag knee without lowering its trailing foot.
-            float bend = 18 + 8 * dive - 14 * climb;
+            float bend = trailing ? 5 * dive - 6 * climb : 18 + 8 * dive - 14 * climb;
             // Work from the toe back so every additive bend uses the original parent.
             Bend("Bone_013", bend * 1.2f);
             Bend("Bone_017", bend * 1.2f);

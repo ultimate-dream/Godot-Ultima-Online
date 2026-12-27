@@ -375,6 +375,7 @@ namespace GUO.Renderer.Uohd.Skeletal
     // A node hierarchy and its rest pose. Matrices are System.Numerics (row vectors: v * M).
     internal sealed class Skeleton
     {
+        public bool TrailingFlightLegs;
         public string[] Names;
         public int[] Parent;          // -1 for roots
         public Matrix4x4[] RestLocal;
@@ -725,6 +726,8 @@ namespace GUO.Renderer.Uohd.Skeletal
                 }
 
                 model.Clips[action] = LoadClip(animation, skeleton, animationJson);
+                if (action == FlightPose.Glide && animation.Extras?["uohd"]?["trailing_legs"] is JsonValue flag)
+                    skeleton.TrailingFlightLegs = flag.TryGetValue(out bool enabled) && enabled;
             }
 
             if (model.Clips.TryGetValue(4, out AnimationClip idle))
