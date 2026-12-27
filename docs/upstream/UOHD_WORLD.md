@@ -91,3 +91,19 @@ Both are project artwork. Players supply their own UO installation and model pac
 Keep FlightWire.cs and BodyWire.cs identical to UltimateProtocol/shared/physics
 and FixtureWire.cs identical to UltimateProtocol/shared/movement. The client
 accepts flight snapshots only after the server enables the flight policy.
+
+### Flight scenery streaming
+
+The terrain block cache, coarse terrain fans and offscreen mesh retention
+follow the workspace ClassicUO changes on top of `7258aef17` in
+`Game/Map/TerrainBlockCache.cs`, `Game/Scenes/GameScene.cs` and
+`Game/WorldModels/WorldModelDebugCamera.{Batches,TerrainPreview}.cs`.
+GUO checks the map loader's data revision for live updates and the source
+file and block offset when the editor applies or removes an overlay.
+Preview colours come from the installed radar palette. Preview meshes are
+visual only. The real terrain and detailed scenery use separate frame budgets.
+
+The offline `flight-turn` case checks cache hits, slot reuse, invalidation,
+preview coverage and mesh reuse after turning away and back. Allow at least
+16 world frames. For timing, run `flight-chase` and `flight-door` with
+`GUO_UOHD_PERF=80` and no fixed frame rate. The probe skips 60 warmup frames.

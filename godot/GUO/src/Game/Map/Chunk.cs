@@ -193,10 +193,8 @@ namespace GUO.Game.Map
                 return;
             }
 
-            im.MapFile.Seek((long)im.MapAddress, System.IO.SeekOrigin.Begin);
-            var block = im.MapFile.Read<MapBlock>();
-
-            var cells = block.Cells;
+            ref readonly var block = ref map.Terrain.Read(X, Y, im);
+            ref readonly var cells = ref block.Cells;
             int bx = X << 3;
             int by = Y << 3;
 

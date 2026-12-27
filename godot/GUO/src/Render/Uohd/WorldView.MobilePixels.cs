@@ -44,7 +44,7 @@ internal sealed partial class WorldView
             internal Sample[] Data = [];
             internal float[] Coverage = [];
             private int _stride;
-            internal void Reset(int x, int y, int w, int h, int samples)
+            internal void Reset(int x, int y, int w, int h, int samples, bool filter)
             {
                 X = x;
                 Y = y;
@@ -52,8 +52,11 @@ internal sealed partial class WorldView
                 Height = h;
                 int length = w * h;
                 _stride = samples * samples;
-                if (Coverage.Length < length) Coverage = new float[length + 128];
-                else Array.Clear(Coverage, 0, length);
+                if (filter)
+                {
+                    if (Coverage.Length < length) Coverage = new float[length + 128];
+                    else Array.Clear(Coverage, 0, length);
+                }
                 if (Data.Length < length * _stride) Data = new Sample[(length + 128) * _stride];
                 else Array.Clear(Data, 0, length * _stride);
             }
@@ -120,7 +123,7 @@ internal sealed partial class WorldView
                 or 12 or 46 or 49 or 59 or 60 or 61 or 62 or 105 or 106 or 172 or 180 or 797 or 798 ? 4 : 8;
             // Repartition the same samples onto a finer grid at close zoom.
             // This must apply to every layer and to cached pixel coordinates.
-            _resolution = world._magnifyMobiles || mobile.Flight.Active && mobile == mobile.World.Player ? 2 : 1;
+            _resolution = world._magnifyMobiles || world._flightScenery && mobile == mobile.World.Player ? 2 : 1;
             _samples /= _resolution;
             if (_index.Length < Size * Size) _index = new int[Size * Size];
             _mount.Width = _body.Width = 0;
@@ -214,7 +217,11 @@ internal sealed partial class WorldView
             int stride = _samples * _samples;
             var half = mesh.LightHalf;
             var skinHalf = _right * half.X - _down * half.Y + _depthAxis * half.Z;
-            plane.Reset(x0 - 1, y0 - 1, x1 - x0 + 2, y1 - y0 + 2, _samples);
+            // The double-density flight sheet uses a 2x2 box with no
+            // neighbouring taps. For an unmounted body, the resolve already
+            // counts exactly these samples, without a second coverage pass.
+            bool box = _samples == 2 && slot == -1 && _mount.Width == 0;
+            plane.Reset(x0 - 1, y0 - 1, x1 - x0 + 2, y1 - y0 + 2, _samples, !box);
             if (slot == -1) _bodyMesh = mesh;
             if (slot >= 0 && _bodyMesh != null)
             {
@@ -233,92 +240,123 @@ internal sealed partial class WorldView
                     _vertices[folds ? j + 1 : indices[j + 1]].Point,
                     _vertices[folds ? j + 2 : indices[j + 2]].Point);
             }
-            Filter(plane, slot, _samples == 2 ? Box2 : animal
+            if (!box) Filter(plane, slot, _samples == 2 ? Box2 : animal
                 ? (_samples == 4 ? Animal4 : Animal8) : (_samples == 4 ? Human4 : Human8));
-            for (int y = y0; y < y1; y++)
-            for (int x = x0; x < x1; x++)
+            // A large flight pose can cover 90k pixels. Reserve their final
+            // offsets in raster order so independent rows can shade in parallel.
+            // No Godot objects or mutable layer lists are touched by the workers.
+            if (box && _visible.Count == 0 && (x1 - x0) * (y1 - y0) >= 65536 &&
+                !OperatingSystem.IsBrowser() && System.Environment.ProcessorCount > 1)
             {
-                int offset = plane.Offset(x, y);
-                float coverage = plane.Coverage[offset / stride];
-                if (coverage < .0625f) continue;
-                Color sum = new(0, 0, 0, 0);
-                float depth = float.NegativeInfinity, grey = 0, gloss = 0;
-                Vector3 normal = default;
-                Vector2 uv = default;
-                bool painted = false;
-                int hits = 0, winner = 0;
-                for (int i = offset; i < offset + stride; i++)
+                int count = 0;
+                for (int y = y0; y < y1; y++)
+                for (int x = x0; x < x1; x++)
                 {
-                    ref var sample = ref plane.Data[i];
-                    if (sample.Face == 0) continue;
-                    int j = (sample.Face - 1) * 3;
-                    ref var a = ref _vertices[folds ? j : indices[j]];
-                    ref var b = ref _vertices[folds ? j + 1 : indices[j + 1]];
-                    ref var c = ref _vertices[folds ? j + 2 : indices[j + 2]];
-                    float u = sample.U, v = sample.V, w = 1 - u - v;
-                    Color tint = a.Tint * w + b.Tint * u + c.Tint * v;
-                    if (mesh.SourceTrimFaces?[sample.Face - 1] == true)
+                    int offset = plane.Offset(x, y);
+                    var data = plane.Data;
+                    if ((data[offset].Face | data[offset + 1].Face | data[offset + 2].Face | data[offset + 3].Face) != 0)
+                        _index[y * Size + x] = ++count;
+                }
+                CollectionsMarshal.SetCount(_visible, count);
+                const int rows = 32;
+                System.Threading.Tasks.Parallel.For(0, (y1 - y0 + rows - 1) / rows, i =>
+                {
+                    int first = y0 + i * rows;
+                    ResolveRows(first, Math.Min(first + rows, y1), true);
+                });
+            }
+            else ResolveRows(y0, y1, false);
+
+            void ResolveRows(int first, int end, bool reserved)
+            {
+                var output = reserved ? CollectionsMarshal.AsSpan(_visible) : default;
+                for (int y = first; y < end; y++)
+                for (int x = x0; x < x1; x++)
+                {
+                    int offset = plane.Offset(x, y);
+                    float coverage = box ? 1 : plane.Coverage[offset / stride];
+                    if (coverage < .0625f) continue;
+                    Color sum = new(0, 0, 0, 0);
+                    float depth = float.NegativeInfinity, grey = 0, gloss = 0;
+                    Vector3 normal = default;
+                    Vector2 uv = default;
+                    bool painted = false;
+                    int hits = 0, winner = 0;
+                    for (int i = offset; i < offset + stride; i++)
                     {
-                        var trim = mesh.SourceTrimTint;
-                        tint *= new Color(trim.X, trim.Y, trim.Z);
+                        ref var sample = ref plane.Data[i];
+                        if (sample.Face == 0) continue;
+                        int j = (sample.Face - 1) * 3;
+                        ref var a = ref _vertices[folds ? j : indices[j]];
+                        ref var b = ref _vertices[folds ? j + 1 : indices[j + 1]];
+                        ref var c = ref _vertices[folds ? j + 2 : indices[j + 2]];
+                        float u = sample.U, v = sample.V, w = 1 - u - v;
+                        Color tint = a.Tint * w + b.Tint * u + c.Tint * v;
+                        if (mesh.SourceTrimFaces?[sample.Face - 1] == true)
+                        {
+                            var trim = mesh.SourceTrimTint;
+                            tint *= new Color(trim.X, trim.Y, trim.Z);
+                        }
+                        if (mesh.SkinDetail is { } skin)
+                        {
+                            tint = skin.Shade(a.Uv * w + b.Uv * u + c.Uv * v, tint, ref painted);
+                            gloss += a.Gloss * w + b.Gloss * u + c.Gloss * v;
+                        }
+                        sum += tint;
+                        grey += a.Grey * w + b.Grey * u + c.Grey * v;
+                        hits++;
+                        if (sample.Z <= depth) continue;
+                        depth = sample.Z;
+                        winner = j;
+                        normal = a.Normal * w + b.Normal * u + c.Normal * v;
+                        // Keep UVs on one triangle at paint seams.
+                        uv = a.Uv * w + b.Uv * u + c.Uv * v;
                     }
-                    if (mesh.SkinDetail is { } skin)
+                    if (hits == 0) continue;
+                    if (box) coverage = hits * .25f;
+                    int id = y * Size + x;
+                    int priority = Math.Min(0, slot);
+                    depth += Math.Max(0, slot + 1) * .0005f * scale;
+                    int previous = _index[id] - 1;
+                    if (!reserved && previous >= 0)
                     {
-                        tint = skin.Shade(a.Uv * w + b.Uv * u + c.Uv * v, tint, ref painted);
-                        gloss += a.Gloss * w + b.Gloss * u + c.Gloss * v;
+                        var old = _visible[previous];
+                        if (old.Priority > priority || old.Priority == priority && old.Depth >= depth) continue;
                     }
-                    sum += tint;
-                    grey += a.Grey * w + b.Grey * u + c.Grey * v;
-                    hits++;
-                    if (sample.Z <= depth) continue;
-                    depth = sample.Z;
-                    winner = j;
-                    normal = a.Normal * w + b.Normal * u + c.Normal * v;
-                    // Keep UVs on one triangle at paint seams.
-                    uv = a.Uv * w + b.Uv * u + c.Uv * v;
-                }
-                if (hits == 0) continue;
-                int id = y * Size + x;
-                int priority = Math.Min(0, slot);
-                depth += Math.Max(0, slot + 1) * .0005f * scale;
-                int previous = _index[id] - 1;
-                if (previous >= 0)
-                {
-                    var old = _visible[previous];
-                    if (old.Priority > priority || old.Priority == priority && old.Depth >= depth) continue;
-                }
-                var mode = hue;
-                if (painted)
-                {
-                    // One painted sample makes this an eight-bit pixel. For
-                    // partial hue, count only the samples that reached it.
-                    mode.Y += 32;
-                    if (((int)hue.Y & 3) == 2) mode.Y -= grey * 2 >= hits ? 1 : 2;
-                }
-                // Reserve the fractional part for coverage. Every corner of
-                // the emitted pixel has the same value, including at high zoom.
-                mode.Y += .25f * Math.Min(1, coverage);
-                normal = normal.Normalized();
-                if (mesh.PaintedLight != null)
-                {
-                    // Match the painted-skin lobe in MobileMesh.fx. Alpha carries
-                    // diffuse gain during sampling, so visibility travels separately.
-                    float lobe = MathF.Pow(Math.Clamp(normal.Dot(skinHalf), 0, 1), 17);
-                    float lift = .082f * .82f * gloss * lobe * (.48f + lobe * (.56f + .45f * lobe * lobe)) - .023f * hits;
-                    sum.R = .997f * sum.R + lift;
-                    sum.G = .997f * sum.G + lift;
-                    sum.B = .997f * sum.B + lift;
-                }
-                if (mesh.BaseColorTexture?.PackedNormals == true)
-                    Relief(mesh, _vertices[folds ? winner : indices[winner]],
-                        _vertices[folds ? winner + 1 : indices[winner + 1]],
-                        _vertices[folds ? winner + 2 : indices[winner + 2]], uv, ref normal, ref sum);
-                var pixel = new Pixel(id, surface, normal, uv, sum / hits, mode, priority, depth);
-                if (previous >= 0) _visible[previous] = pixel;
-                else
-                {
-                    _visible.Add(pixel);
-                    _index[id] = _visible.Count;
+                    var mode = hue;
+                    if (painted)
+                    {
+                        // One painted sample makes this an eight-bit pixel. For
+                        // partial hue, count only the samples that reached it.
+                        mode.Y += 32;
+                        if (((int)hue.Y & 3) == 2) mode.Y -= grey * 2 >= hits ? 1 : 2;
+                    }
+                    // Reserve the fractional part for coverage. Every corner of
+                    // the emitted pixel has the same value, including at high zoom.
+                    mode.Y += .25f * Math.Min(1, coverage);
+                    normal = normal.Normalized();
+                    if (mesh.PaintedLight != null)
+                    {
+                        // Match the painted-skin lobe in MobileMesh.fx. Alpha carries
+                        // diffuse gain during sampling, so visibility travels separately.
+                        float lobe = MathF.Pow(Math.Clamp(normal.Dot(skinHalf), 0, 1), 17);
+                        float lift = .082f * .82f * gloss * lobe * (.48f + lobe * (.56f + .45f * lobe * lobe)) - .023f * hits;
+                        sum.R = .997f * sum.R + lift;
+                        sum.G = .997f * sum.G + lift;
+                        sum.B = .997f * sum.B + lift;
+                    }
+                    if (mesh.BaseColorTexture?.PackedNormals == true)
+                        Relief(mesh, _vertices[folds ? winner : indices[winner]],
+                            _vertices[folds ? winner + 1 : indices[winner + 1]],
+                            _vertices[folds ? winner + 2 : indices[winner + 2]], uv, ref normal, ref sum);
+                    var pixel = new Pixel(id, surface, normal, uv, sum / hits, mode, priority, depth);
+                    if (reserved) output[previous] = pixel;
+                    else if (previous >= 0) _visible[previous] = pixel;
+                    else
+                    {
+                        _visible.Add(pixel);
+                        _index[id] = _visible.Count;
+                    }
                 }
             }
         }

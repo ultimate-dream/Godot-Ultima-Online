@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BSD-2-Clause
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using Godot;
 using GUO.Configuration;
 using GUO.Game;
@@ -26,6 +27,10 @@ internal sealed partial class WorldView
     private readonly List<(Chunk Chunk, float Distance)> _loadedBlocks = new();
     private int _drawRadius;
     private float _flightHeight;
+    private bool _flightScenery;
+    private int _waiting, _landOnly;
+    private long _buildBudget, _landBudget;
+    private readonly List<Batch> _drawn = new();
 
     // Match ClassicUO's flight horizon. Test the complete vertical span of each
     // block against the view before loading it, including tall roofs and trees.
@@ -34,8 +39,9 @@ internal sealed partial class WorldView
         var sizes = Client.Game.UO.FileManager.Maps.MapBlocksSize;
         int map = world.Map.Index;
         var player = world.Player;
-        int altitude = player.Flight.Active ? Math.Max(0, player.Flight.Point.Z) : 0;
-        _flightHeight = player.Flight.Active ? _target.Y : 0;
+        _flightScenery = !_nativeLand && (player.Flight.Active || Chasing && _chase.FlightView);
+        int altitude = Math.Max(0, player.Flight.Active ? player.Flight.Point.Z : _flightScenery ? (int)player.Z : 0);
+        _flightHeight = _flightScenery ? _target.Y : 0;
         float aspect = _viewport.Size.Aspect();
         _drawRadius = _nativeLand
             ? Math.Clamp((int)MathF.Ceiling(_camera.Size * Math.Max(1, aspect) + _flightHeight * 2), 22, 240)
@@ -72,12 +78,30 @@ internal sealed partial class WorldView
         _loadedBlocks.Clear();
         // Keep nearby picks and roof registration synchronous. Stream distant
         // blocks nearest first and register neighbours before assembling roofs.
-        int budget = 24;
+        // Charge only actual load/build work. A busy foreground must not starve
+        // the horizon. Like ClassicUO, spend up to four slices catching up.
+        bool catchingUp = _waiting + _landOnly > 48;
+        long ms = Stopwatch.Frequency / 1000;
+        long loadBudget = ms * (catchingUp ? 8 : 2);
+        _landBudget = ms * (catchingUp && _waiting > 0 ? 16 : 2);
+        _buildBudget = ms * (catchingUp ? 24 : 6) - _landBudget;
+        _waiting = _landOnly = 0;
+        _drawn.Clear();
+        _previews.Clear();
         foreach (var block in _visibleBlocks)
         {
             var chunk = world.Map.GetChunk2(block.X, block.Y, false);
-            if (block.Distance > 48 && (chunk == null || !_chunks.ContainsKey(chunk)) && budget-- <= 0) continue;
-            chunk ??= world.Map.GetChunk2(block.X, block.Y);
+            if (chunk == null)
+            {
+                if (block.Distance > 48 && loadBudget <= 0)
+                {
+                    QueuePreview(block.X, block.Y);
+                    continue;
+                }
+                long start = Stopwatch.GetTimestamp();
+                chunk = world.Map.GetChunk2(block.X, block.Y);
+                if (block.Distance > 48) loadBudget -= Stopwatch.GetTimestamp() - start;
+            }
             if (chunk != null) _loadedBlocks.Add((chunk, block.Distance));
         }
     }
@@ -85,7 +109,16 @@ internal sealed partial class WorldView
     private sealed class Batch : IDisposable
     {
         internal int Seen, ObjectsVersion;
-        internal bool StaticOnly;
+        internal bool StaticOnly, LandOnly, NeedsNeighbours, Hidden;
+        internal uint LastDraw;
+        internal long Bytes;
+        internal int Stamp;
+        internal void SetHidden(bool hidden)
+        {
+            if (Hidden == hidden) return;
+            Hidden = hidden;
+            foreach (var surface in Surfaces.Values) surface.SetVisible(!hidden);
+        }
         internal (int Ground, int Max, int Season, bool HideRoofs, bool Vegetation) Visibility;
         internal bool Models, Props, Low, RegisterRoofs;
         internal WorldProjection Projection;
@@ -143,33 +176,58 @@ internal sealed partial class WorldView
         bool registerRoofs = roofs && (_mode != WorldProjection.Classic ||
             Math.Abs(_yaw - 45) >= .01f || world.Ships.SailingView);
         if (localCut) RoofCutaway.Set(maxZ, hideRoofs, world);
+        int roofReach = roofs ? WorldModelRoofSupport.ContextTileReach : 2;
+        int peelRevision = roofs ? world.RoofPeeling.Revision : 0;
+        int cutawayRevision = roofs && localCut ? RoofCutaway.Revision : 0;
+        var visibility = (maxGround, maxZ, (int)world.Season, hideRoofs, profile.HideVegetation);
         foreach (var (chunk, distance) in _loadedBlocks)
         {
             int cx = chunk.X, cy = chunk.Y;
-            if (!_chunks.TryGetValue(chunk, out var batch)) _chunks.Add(chunk, batch = new Batch());
+            bool far = distance > 48;
+            bool landOnly = far && _buildBudget <= 0;
+            if (!_chunks.TryGetValue(chunk, out var batch))
+            {
+                if (landOnly && _landBudget <= 0)
+                {
+                    QueuePreview(cx, cy);
+                    continue;
+                }
+                _chunks.Add(chunk, batch = new Batch());
+            }
+            else
+            {
+                batch.SetHidden(false);
+                landOnly &= batch.LandOnly;
+            }
+            _drawn.Add(batch);
+            batch.LastDraw = Time.Ticks;
+            if (landOnly) _landOnly++;
             bool low = _lowPages || distance > (batch.Low ? 72 : 80);
             batch.Seen = _frame;
             int cut = roofs ? maxZ : int.MinValue;
             // Hanging art also depends on the supporting wall across a block edge.
-            int roofReach = roofs ? WorldModelRoofSupport.ContextTileReach : 2;
-            ulong structure = world.Map.StructureArea(cx * 8 - roofReach, cy * 8 - roofReach,
+            ulong Neighbours() => world.Map.StructureArea(cx * 8 - roofReach, cy * 8 - roofReach,
                 cx * 8 + 7 + roofReach, cy * 8 + 7 + roofReach);
-            // A roof in a neighbouring chunk can supply this wall's gable.
-            int peelRevision = roofs ? world.RoofPeeling.Revision : 0;
-            int cutawayRevision = roofs && localCut ? RoofCutaway.Revision : 0;
-            bool dirty = batch.CutawayRevision != cutawayRevision || batch.PeelRevision != peelRevision || batch.RoofCut != cut || batch.Structure != structure || batch.Models != profile.UohdWorldModels || batch.Props != profile.UohdProps
-                || batch.RegisterRoofs != registerRoofs || batch.Low != low ||
+            // An empty stretch of water has no roof or wall dependencies.
+            ulong structure = batch.NeedsNeighbours ? Neighbours() : 0;
+            bool changed = batch.LandOnly != landOnly || batch.Stamp != chunk.StructureStamp ||
+                batch.CutawayRevision != cutawayRevision || batch.PeelRevision != peelRevision ||
+                batch.RoofCut != cut || batch.Models != profile.UohdWorldModels ||
+                batch.Props != profile.UohdProps || batch.RegisterRoofs != registerRoofs ||
                 batch.Projection != _mode;
-            // Stable distant scenery does not need a tile-by-tile walk. Any
-            // dynamic, animated or lit entry keeps its block on the live path.
-            var visibility = (maxGround, maxZ, (int)world.Season, hideRoofs, profile.HideVegetation);
-            if (!dirty && distance > 48 && batch.StaticOnly && batch.Visibility == visibility &&
+            bool dirty = changed || batch.Structure != structure || batch.Low != low;
+            // Complete, unchanged distant scenery may keep its current texture
+            // resolution and joins while new blocks take priority.
+            bool defer = !changed && !batch.LandOnly && _buildBudget <= 0;
+            if ((!dirty || defer) && far && batch.StaticOnly && batch.Visibility == visibility &&
                 batch.ObjectsVersion == chunk.ObjectsVersion && (SelectedObject.Object is not Static selected || selected.X >> 3 != cx || selected.Y >> 3 != cy))
             {
+                if (dirty) _waiting++;
                 objects += batch.Entries.Count;
                 foreach (var card in batch.Cards) DrawCard(card);
                 continue;
             }
+            long started = far ? Stopwatch.GetTimestamp() : 0;
             batch.Visibility = visibility;
             batch.ObjectsVersion = chunk.ObjectsVersion;
             batch.StaticOnly = true;
@@ -178,6 +236,7 @@ internal sealed partial class WorldView
             for (int y = 0; y < 8; y++)
             for (var o = chunk.GetHeadObject(x, y); o != null; o = o.TNext)
             {
+                if (landOnly && o is not Land) continue;
                 if (o is not (Land or Static)) batch.StaticOnly = false;
                 if (o.IsDestroyed || !o.AllowedToDraw && o is not Land) continue;
                 if (world.RoofPeeling.ShouldPeel(o)) continue;
@@ -269,19 +328,37 @@ internal sealed partial class WorldView
                 batch.RoofCut = cut;
                 batch.PeelRevision = peelRevision;
                 batch.CutawayRevision = cutawayRevision;
-                batch.Structure = structure;
+                batch.LandOnly = landOnly;
+                batch.Stamp = chunk.StructureStamp;
                 batch.Models = profile.UohdWorldModels;
                 batch.Props = profile.UohdProps;
                 batch.Low = low;
                 batch.Projection = _mode;
                 batch.RegisterRoofs = registerRoofs;
+                batch.NeedsNeighbours = false;
                 batch.Entries.AddRange(_scratch);
                 foreach (var entry in _scratch)
                 {
                     if (entry.Owner is Land land) Terrain(batch, land, entry.Id);
-                    else Prop(batch, entry);
+                    else
+                    {
+                        batch.NeedsNeighbours = true;
+                        Prop(batch, entry);
+                    }
                 }
-                foreach (var surface in batch.Surfaces.Values) surface.Upload();
+                batch.Structure = batch.NeedsNeighbours ? Neighbours() : 0;
+                batch.Bytes = 256 + 64L * batch.Entries.Capacity + 128L * batch.Cards.Capacity;
+                foreach (var surface in batch.Surfaces.Values)
+                {
+                    surface.Upload();
+                    batch.Bytes += surface.RetainedBytes;
+                }
+                if (far)
+                {
+                    long elapsed = Stopwatch.GetTimestamp() - started;
+                    if (landOnly) _landBudget -= elapsed;
+                    else _buildBudget -= elapsed;
+                }
             }
             foreach (var card in batch.Cards) DrawCard(card);
         }
@@ -296,14 +373,8 @@ internal sealed partial class WorldView
         }
         foreach (var (helm, crew) in _crew)
             if (!_deck.ContainsKey(crew)) _crew.Remove(helm);
-        _retired.Clear();
-        foreach (var pair in _chunks)
-            if (pair.Value.Seen != _frame) _retired.Add(pair.Key);
-        foreach (var chunk in _retired)
-        {
-            _chunks[chunk].Dispose();
-            _chunks.Remove(chunk);
-        }
+        DrawPreviews(world.Map);
+        RetireBlocks();
 #if DEBUG
         if (Host.UohdShot.RoomCheck != null && world.RoofPeeling.CompletedBuilds > 0
             && world.RoofPeeling.PlayerRoom.Known && world.RoofPeeling.CurrentPolicyMatches

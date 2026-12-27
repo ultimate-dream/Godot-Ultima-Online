@@ -7,6 +7,9 @@
     { "graphic": 2578, "layer": 2 }
   ],
   "shots": [
+    { "name": "flight-turn", "x": 1665, "y": 1953, "z": 0, "body": 12, "equipment": [],
+      "debug_camera": {"perspective":true,"yaw":45,"pitch":12,"zoom":1},
+      "flight_z": 480, "light3d": true, "celestial_hour": 12, "check_streaming": true },
     { "name": "flight-drop", "x": 3017, "y": 774, "z": 0, "perspective": true, "check_drop": true,
       "extra_items": [{"graphic":18082,"hue":33,"x":3018,"y":774,"z":0},
                       {"graphic":6585,"hue":2405,"x":3017,"y":775,"z":0}] },

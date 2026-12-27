@@ -23,6 +23,12 @@ internal sealed class WorldSurface : IDisposable
     private int _firstVertex, _firstIndex;
     private bool _dynamic;
     internal int Count => _points.Count;
+    internal void SetVisible(bool visible) => _instance.Visible = visible;
+
+    // Retention includes the CPU picking lists and an estimate of the packed GPU mesh.
+    internal long RetainedBytes => 512L + 12L * (_points.Capacity + _normals.Capacity)
+        + 8L * (_uv.Capacity + _hues.Capacity) + 48L * _parts.Capacity + 4L * _indices.Capacity
+        + 32L * Count + 4L * _indices.Count;
     // A surface batches one atlas. Avoid a native call for every billboard
     // while still picking up atlas changes on the next frame.
     private Vector2? _atlasSize;
@@ -84,7 +90,7 @@ internal sealed class WorldSurface : IDisposable
         edge = solid = false;
         if (Count == 0) return _mesh.GetSurfaceCount() == 0;
         if (_mesh.GetSurfaceCount() != 1) return false;
-        if (Count % 4 != 0 || _indices.Count != Count / 4 * 6 || _modes?.Length != Count) return false;
+        if (Count % 4 != 0 || _indices.Count != Count / 4 * 6 || _submittedCount != Count) return false;
         for (int i = 0; i < Count; i += 4)
         {
             float coverage = (_modes[i].Y - MathF.Floor(_modes[i].Y)) * 4;
@@ -140,19 +146,23 @@ internal sealed class WorldSurface : IDisposable
     private Color[] _tints;
     private int[] _triangles;
     private bool _localMesh;
+    private int _submittedCount, _submittedIndices, _submittedColors;
 
     // Skinned vertices are already relative to the camera target. Compare
     // the exact bytes Godot received, without allocating a second snapshot.
     private static bool Unchanged<T>(List<T> current, T[] submitted) where T : unmanaged =>
-        MemoryMarshal.AsBytes(CollectionsMarshal.AsSpan(current)).SequenceEqual(
-            MemoryMarshal.AsBytes(submitted.AsSpan()));
+        current.Count <= (submitted?.Length ?? 0) && MemoryMarshal.AsBytes(CollectionsMarshal.AsSpan(current)).SequenceEqual(
+            MemoryMarshal.AsBytes(submitted.AsSpan(0, current.Count)));
 
-    private T[] Stage<T>(List<T> values, ref T[] buffer)
+    private Span<T> Stage<T>(List<T> values, ref T[] buffer, bool snapshot)
     {
-        if (!_dynamic && _colors.Count == 0) return values.ToArray();
-        if (buffer?.Length != values.Count) buffer = new T[values.Count];
+        if (!snapshot) return CollectionsMarshal.AsSpan(values);
+        if (!_dynamic) return values.ToArray();
+        // A flapping wing changes the covered pixel count every frame.
+        // Reuse the backing arrays and submit just the populated span.
+        if (buffer == null || buffer.Length < values.Count) buffer = new T[values.Count + values.Count / 4];
         values.CopyTo(buffer);
-        return buffer;
+        return buffer.AsSpan(0, values.Count);
     }
 
     internal void Upload(Vector3? localOrigin = null)
@@ -161,7 +171,9 @@ internal sealed class WorldSurface : IDisposable
         // GPU mesh, and clear it when the last mobile leaves this atlas.
         if (_localMesh)
         {
-            if (localOrigin is { } position && Unchanged(_points, _vertices) &&
+            if (localOrigin is { } position && _submittedCount == Count &&
+                _submittedIndices == _indices.Count && _submittedColors == _colors.Count &&
+                Unchanged(_points, _vertices) &&
                 Unchanged(_normals, _directions) && Unchanged(_uv, _texcoords) &&
                 Unchanged(_hues, _modes) && Unchanged(_colors, _tints) &&
                 Unchanged(_indices, _triangles))
@@ -173,11 +185,14 @@ internal sealed class WorldSurface : IDisposable
             _localMesh = false;
         }
         if (_indices.Count == 0) return;
+        // A new skin can be uploaded before its first Reset. Keep the first
+        // snapshot too, including when the optional tint channel is absent.
+        _dynamic |= localOrigin.HasValue;
         using var arrays = new Godot.Collections.Array();
         arrays.Resize((int)Mesh.ArrayType.Max);
         // Rotate small coordinates on the GPU. Directly transforming map
         // coordinates thousands of tiles out loses the separation at joints.
-        var vertices = Stage(_points, ref _vertices);
+        var vertices = Stage(_points, ref _vertices, true);
         if (localOrigin is { } origin) _instance.Position = origin;
         else
         {
@@ -185,13 +200,16 @@ internal sealed class WorldSurface : IDisposable
             _instance.Position = anchor;
             for (int i = 0; i < vertices.Length; ++i) vertices[i] -= anchor;
         }
-        arrays[(int)Mesh.ArrayType.Vertex] = vertices;
-        if (_colors.Count > 0) arrays[(int)Mesh.ArrayType.Color] = Stage(_colors, ref _tints);
-        arrays[(int)Mesh.ArrayType.Normal] = Stage(_normals, ref _directions);
-        arrays[(int)Mesh.ArrayType.TexUV] = Stage(_uv, ref _texcoords);
-        arrays[(int)Mesh.ArrayType.TexUV2] = Stage(_hues, ref _modes);
-        arrays[(int)Mesh.ArrayType.Index] = Stage(_indices, ref _triangles);
+        arrays[(int)Mesh.ArrayType.Vertex] = Variant.CreateFrom(vertices);
+        if (_colors.Count > 0) arrays[(int)Mesh.ArrayType.Color] = Variant.CreateFrom(Stage(_colors, ref _tints, localOrigin.HasValue));
+        arrays[(int)Mesh.ArrayType.Normal] = Variant.CreateFrom(Stage(_normals, ref _directions, localOrigin.HasValue));
+        arrays[(int)Mesh.ArrayType.TexUV] = Variant.CreateFrom(Stage(_uv, ref _texcoords, localOrigin.HasValue));
+        arrays[(int)Mesh.ArrayType.TexUV2] = Variant.CreateFrom(Stage(_hues, ref _modes, localOrigin.HasValue));
+        arrays[(int)Mesh.ArrayType.Index] = Variant.CreateFrom(Stage(_indices, ref _triangles, localOrigin.HasValue));
         _mesh.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles, arrays);
+        _submittedCount = Count;
+        _submittedIndices = _indices.Count;
+        _submittedColors = _colors.Count;
         _localMesh = localOrigin.HasValue;
         _colors.Clear();
         _normals.Clear();

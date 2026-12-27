@@ -318,6 +318,7 @@ internal sealed partial class WorldView : IDisposable
             if (Host.UohdShot.CameraPitch is { } pitch) _pitch = Math.Clamp(pitch, -89, 89);
         }
         if (Host.UohdShot.Orbit != null) CaptureOrbit();
+        if (Host.UohdShot.CheckStreaming && _frame is 12 or 16) Yaw += 180;
         if (Host.UohdShot.CheckClock) SetProbeTime(world, profile);
 #endif
         Follow(world.Player, camera, new Vector2I(output.Width, output.Height));
@@ -327,6 +328,7 @@ internal sealed partial class WorldView : IDisposable
         int objects = Gather(world, profile, maxZ, maxGround, hideRoofs);
         UpdateSky(world, _mode == WorldProjection.Perspective ? cycle : null);
 #if DEBUG
+        if (Host.UohdShot.CheckStreaming) CheckStreaming(world.Map);
         if (_frame == 16 && Host.UohdShot.CheckSeams) CheckTileSeams();
         if (_frame == 16 && Host.UohdShot.RoofCheck == "vesper") CheckGableSurface();
 #endif
@@ -340,7 +342,7 @@ internal sealed partial class WorldView : IDisposable
         GameObject hit = null;
         float nearest = float.PositiveInfinity;
         float rayScale = 1 / (_stretch * ray).Dot(-_camera.Basis.Z);
-        foreach (var chunk in _chunks.Values)
+        foreach (var chunk in _drawn)
             foreach (var surface in chunk.Surfaces.Values)
                 surface.Pick(origin, ray, ref nearest, ref hit, rayScale);
         foreach (var surface in _dynamic.Surfaces.Values) surface.Pick(origin, ray, ref nearest, ref hit, rayScale);
@@ -378,6 +380,7 @@ internal sealed partial class WorldView : IDisposable
     private void RetirePages()
     {
         _live.Clear();
+        if (_previewTexture != null) _live.Add(_previewTexture);
         foreach (var key in _dynamic.Surfaces.Keys) _live.Add(key.Texture);
         foreach (var batch in _chunks.Values)
             foreach (var key in batch.Surfaces.Keys) _live.Add(key.Texture);
@@ -405,6 +408,8 @@ internal sealed partial class WorldView : IDisposable
     public void Dispose()
     {
         _dynamic.Dispose();
+        _preview?.Dispose();
+        _previewTexture?.Dispose();
         _coalPage?.Dispose();
         _giftPage?.Dispose();
         foreach (var chunk in _chunks.Values) chunk.Dispose();

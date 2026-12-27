@@ -21,6 +21,72 @@ internal sealed partial class WorldView
     private byte[] _previousOrbitFrame;
     private int _visibleRoofs, _registeredRoofs, _liftedRoofs, _supportTriangles;
 
+    private readonly System.Collections.Generic.HashSet<WorldSurface> _turnedAway = new();
+
+    // Use real block reads with an isolated revision counter. A cache hit
+    // leaves the file cursor alone. Slot reuse and map patches must read again.
+    private static void CheckBlockCache(GUO.Game.Map.Map map, int radius)
+    {
+        const int side = GUO.Game.Map.TerrainBlockCache.Side;
+        if (side < 2 * ((radius + 7) / 8 + 2))
+            throw new InvalidOperationException("Opposite flight horizons alias in cache");
+        using var revisions = new GUO.Assets.MapLoader(Client.Game.UO.FileManager);
+        var cache = new GUO.Game.Map.TerrainBlockCache(revisions);
+        ref var index = ref map.GetIndex(10, 20);
+        var file = index.MapFile;
+        long saved = file.Position;
+        try
+        {
+            void Expect(int x, bool read)
+            {
+                file.Seek(0, System.IO.SeekOrigin.Begin);
+                cache.Read(x, 20, map.GetIndex(x, 20));
+                if ((file.Position != 0) != read)
+                    throw new InvalidOperationException($"Unexpected terrain cache result for block {x}");
+            }
+            Expect(10, true);
+            Expect(110, true);
+            Expect(10, false);
+            Expect(10 + side, true);
+            Expect(10, true);
+            revisions.NotifyDataChanged();
+            Expect(10, true);
+        }
+        finally { file.Seek(saved, System.IO.SeekOrigin.Begin); }
+    }
+
+    private void CheckStreaming(GUO.Game.Map.Map map)
+    {
+        if (_frame > 16) return;
+        if (_frame == 1) CheckBlockCache(map, _drawRadius);
+        if (!_flightScenery || _visibleBlocks.Count != _drawn.Count + _previews.Count ||
+            _previews.Count > 0 && !(_preview?.Count > 0))
+            throw new InvalidOperationException($"Flight terrain gap on frame {_frame}");
+        if (_frame == 1 && _previews.Count == 0)
+            throw new InvalidOperationException("Flight case did not exercise terrain previews");
+        if (_frame == 12)
+        {
+            foreach (var batch in _chunks.Values)
+            {
+                if (batch.Seen != 11 || batch.LandOnly) continue;
+                if (!batch.Hidden || _drawn.Contains(batch))
+                    throw new InvalidOperationException("Offscreen flight mesh still active");
+                foreach (var surface in batch.Surfaces.Values) _turnedAway.Add(surface);
+            }
+        }
+        if (_frame != 16) return;
+        int reused = 0;
+        foreach (var batch in _drawn)
+        {
+            if (batch.Hidden) throw new InvalidOperationException("Returning flight mesh still hidden");
+            foreach (var surface in batch.Surfaces.Values)
+                if (_turnedAway.Contains(surface)) reused++;
+        }
+        if (reused == 0) throw new InvalidOperationException("No flight meshes survived a turn");
+        GD.Print($"[UOHD] Flight streaming passed. Reused {reused} meshes after turning back.");
+        _turnedAway.Clear();
+    }
+
     // Use the live packet handler rather than the fixed screenshot hour.
     private void SetProbeTime(World world, GUO.Configuration.Profile profile)
     {
@@ -89,7 +155,7 @@ internal sealed partial class WorldView
             }
         }
         bool street = false, overhead = false;
-        foreach (var batch in _chunks.Values)
+        foreach (var batch in _drawn)
             foreach (var entry in batch.Entries)
             {
                 if (policy.ShouldPeel(entry.Owner)) hidden++;
@@ -205,7 +271,7 @@ internal sealed partial class WorldView
             GameObject hit = null;
             float nearest = float.PositiveInfinity;
             bool roof = false;
-            foreach (var batch in _chunks.Values)
+            foreach (var batch in _drawn)
             foreach (var surface in batch.Surfaces.Values)
             {
                 float previous = nearest;

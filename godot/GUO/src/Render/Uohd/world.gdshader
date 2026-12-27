@@ -6,6 +6,7 @@ uniform sampler2D art : filter_linear_mipmap_anisotropic, repeat_disable;
 uniform sampler2D page_art : filter_linear_mipmap, repeat_disable;
 uniform sampler2D page_coverage : hint_default_white, filter_linear_mipmap, repeat_disable;
 uniform bool packed_page = false;
+uniform bool terrain_preview = false;
 uniform float grid_weight = 0.0;
 uniform sampler2D hues : source_color, filter_nearest, repeat_disable;
 uniform sampler2D light_data : filter_nearest, repeat_disable;
@@ -120,6 +121,7 @@ void fragment() {
         texel.rgb = min(texel.rgb / texel.a, vec3(1.0));
     // FNA interpolates land texels and mip levels in display space.
     vec3 rgb = packed_page ? texel.rgb : scene_rgb(texel.rgb);
+    if (terrain_preview) rgb = scene_rgb(COLOR.rgb);
     int mode = flags & 3;
     vec3 display = display_rgb(rgb);
     float shade = floor(display.r * 32.0);

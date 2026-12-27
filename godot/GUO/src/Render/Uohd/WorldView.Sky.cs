@@ -45,7 +45,7 @@ internal sealed partial class WorldView
     {
         UpdateDome(world, frame);
         // Last light-data texel carries the haze color and inverse flight range.
-        float scale = frame != null && world.Player.Flight.Active ? 1f / _drawRadius : 0;
+        float scale = frame != null && _flightScenery ? 1f / _drawRadius : 0;
         _lightImage.SetPixel(2, MaxLights + 2, new Color(_horizonColor.X, _horizonColor.Y, _horizonColor.Z, scale));
     }
 

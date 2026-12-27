@@ -20,6 +20,8 @@ namespace GUO.Game.Map
         private static readonly bool[] _blockAccessList = new bool[0x1000];
         private readonly LinkedList<int> _usedIndices = new LinkedList<int>();
         private readonly World _world;
+        private TerrainBlockCache _terrain;
+        internal TerrainBlockCache Terrain => _terrain ??= new(Client.Game.UO.FileManager.Maps);
 
 
         public Map(World world, int index)
@@ -147,14 +149,7 @@ namespace GUO.Game.Map
                 return -125;
             }
 
-            int mx = x % 8;
-            int my = y % 8;
-
-            unsafe
-            {
-                blockIndex.MapFile.Seek((long)blockIndex.MapAddress, System.IO.SeekOrigin.Begin);
-                return blockIndex.MapFile.Read<MapBlock>().Cells[(my << 3) + mx].Z;
-            }
+            return Terrain.Read(x >> 3, y >> 3, blockIndex).Cells[((y & 7) << 3) + (x & 7)].Z;
         }
 
         public void GetMapZ(int x, int y, out sbyte groundZ, out sbyte staticZ)
@@ -261,7 +256,10 @@ namespace GUO.Game.Map
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private int GetBlock(int blockX, int blockY)
         {
-            return blockX * Client.Game.UO.FileManager.Maps.MapBlocksSize[Index, 1] + blockY;
+            var sizes = Client.Game.UO.FileManager.Maps.MapBlocksSize;
+            int height = sizes[Index, 1];
+            return (uint)blockX < sizes[Index, 0] && (uint)blockY < height
+                ? blockX * height + blockY : int.MaxValue;
         }
 
         public IEnumerable<Chunk> GetUsedChunks()
@@ -276,7 +274,10 @@ namespace GUO.Game.Map
         public void ClearUnusedBlocks()
         {
             int count = 0;
-            long ticks = Time.Ticks - Constants.CLEAR_TEXTURES_DELAY;
+            // Keep a recently flown route through a turn, shortening retention under pressure.
+            bool touring = _world.ReceivingFixtures || _world.Player?.Flight.Active == true;
+            int retention = touring ? (_usedIndices.Count < 8192 ? 90000 : 15000) : Constants.CLEAR_TEXTURES_DELAY;
+            long ticks = (long)Time.Ticks - retention;
 
             LinkedListNode<int> first = _usedIndices.First;
 
