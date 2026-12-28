@@ -95,10 +95,10 @@ internal sealed partial class WorldView
         SetMoon("third_moon", "third_tint", sky.Third);
 
         int next = 1;
-        while (sky.Hour > SkyKeys[next].Hour) next++;
+        while (sky.SkyHour > SkyKeys[next].Hour) next++;
         var from = SkyKeys[next - 1];
         var to = SkyKeys[next];
-        float blend = (sky.Hour - from.Hour) / (to.Hour - from.Hour);
+        float blend = (sky.SkyHour - from.Hour) / (to.Hour - from.Hour);
         Vector3 Mix(Vector3 a, Vector3 b) => a.Lerp(b, blend) / 255f;
         _horizonColor = Mix(from.Horizon, to.Horizon);
         _domeMaterial.SetShaderParameter("horizon", _horizonColor);

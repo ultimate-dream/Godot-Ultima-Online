@@ -34,6 +34,8 @@ internal static class UohdShot
     internal static float? CameraYaw, CameraPitch, CameraZoom;
     internal static double? CelestialMinutes;
     internal static bool CheckClock, CheckSeams, CheckStreaming;
+    internal static bool WindowLights = true;
+    internal static string CheckWindow;
     internal static float? RestProgress;
     private static string _expectedRest;
     private static uint _restSerial;
@@ -91,6 +93,8 @@ internal static class UohdShot
         profile.UohdLighting = Flag("light3d");
         CelestialMinutes = (double?)shot["celestial_hour"] * 60;
         CheckClock = Flag("check_clock", false);
+        WindowLights = Flag("indoor_light", true);
+        CheckWindow = (string)shot["check_window"];
         CheckSeams = Flag("check_seams", false);
         CheckStreaming = Flag("check_streaming", false);
         profile.UseCelestialCycle = CheckClock || CelestialMinutes.HasValue;

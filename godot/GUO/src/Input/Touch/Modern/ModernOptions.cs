@@ -110,8 +110,7 @@ internal sealed partial class ModernOptions : ModernGump
             Bool(UohdMovement.OptionsSection, WorldView.WorldModelsLabel, p => p.UohdWorldModels, (p, v) => p.UohdWorldModels = v);
             Bool(UohdMovement.OptionsSection, WorldView.PropsLabel, p => p.UohdProps, (p, v) => p.UohdProps = v);
             Bool(UohdMovement.OptionsSection, WorldView.MobilesLabel, p => p.UohdMobileModels, (p, v) => p.UohdMobileModels = v);
-            Bool(UohdMovement.OptionsSection, WorldView.LightingLabel, p => p.UohdLighting, (p, v) => p.UohdLighting = v);
-            Bool(UohdMovement.OptionsSection, WorldView.CycleLabel, p => p.UseCelestialCycle, (p, v) => p.UseCelestialCycle = v, mirrorPage: "Video");
+            Bool(UohdMovement.OptionsSection, WorldView.LightingLabel, p => p.UohdLighting, (p, v) => p.UohdLighting = v, mirrorPage: "Video");
             Bool(UohdMovement.OptionsSection, WorldView.FollowLabel, p => p.UohdFollowHeading, (p, v) => p.UohdFollowHeading = v);
             Bool(UohdMovement.OptionsSection, GameScene.RelativeArrowsLabel, p => p.UohdRelativeArrows, (p, v) => p.UohdRelativeArrows = v);
             Action_(UohdMovement.OptionsSection, "Camera", () => { Close(); CameraPadGump.Toggle(World); });

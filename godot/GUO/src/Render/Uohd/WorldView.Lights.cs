@@ -7,6 +7,8 @@ using GUO.Game;
 using GUO.Game.Data;
 using GUO.Game.GameObjects;
 using Uohd.World;
+using Uohd.Enclosures;
+using System.Collections.Generic;
 
 namespace GUO.Renderer.Uohd;
 
@@ -16,15 +18,16 @@ internal sealed partial class WorldView
     // but use the actual light.mul footprint, flame height and colour ramp.
     private const int MaxLights = 24;
     private readonly record struct Source(Vector3 Point, float Flame, float Reach, bool Carried,
-        float Energy, int Ramp, Vector4 Atlas);
-    private readonly Image _lightImage = Image.CreateEmpty(3, MaxLights + 3, false, Image.Format.Rgbaf);
+        float Energy, int Ramp, Vector4 Atlas, int WindowAxis);
+    private readonly Image _lightImage = Image.CreateEmpty(4, MaxLights + 3, false, Image.Format.Rgbaf);
     private readonly ImageTexture _lightData = new();
     private Texture2D _lightAtlas;
     private float _outside;
+    private Vector3 _outdoorColor;
     private readonly DirectionalLight3D _sun = new()
     {
         Visible = false, LightSpecular = 0, ShadowEnabled = true,
-        DirectionalShadowBlendSplits = true, ShadowBias = .035f, ShadowNormalBias = .5f,
+        DirectionalShadowBlendSplits = true, ShadowBias = .035f, ShadowNormalBias = .35f,
         SkyMode = DirectionalLight3D.SkyModeEnum.LightOnly
     };
 
@@ -33,8 +36,14 @@ internal sealed partial class WorldView
         CelestialCycle.Frame? cycle = null;
         Vector3 ambient = Vector3.One * Math.Clamp(world.Light.IsometricLevel, 0, 1);
         _outside = ambient.X;
+        _outdoorColor = ambient;
         bool direct = false;
-        if (_shaded && profile.UseCelestialCycle)
+        bool fixture = false;
+#if DEBUG
+        fixture = Host.UohdShot.CheckClock || Host.UohdShot.CelestialMinutes.HasValue;
+#endif
+        if (_shaded && profile.UseCelestialCycle && CelestialCycle.UseSky(world.Light.RealOverall,
+            profile.UseCustomLightLevel && profile.LightLevelType == 0, fixture))
         {
             // The local sky moves with longitude, but both Britannian moons
             // keep the same phase everywhere. Advance in whole game minutes.
@@ -49,8 +58,14 @@ internal sealed partial class WorldView
             cycle = frame;
             ambient = new Vector3(frame.Ambient.X, frame.Ambient.Y, frame.Ambient.Z);
             if (profile.UseDarkNights) ambient -= Vector3.One * .04f;
+            if (!fixture)
+            {
+                float minimum = profile.UseCustomLightLevel ? (32 - profile.LightLevel) / 32f : world.Light.Personal / 32f;
+                ambient = ambient.Max(Vector3.One * minimum);
+            }
             var color = frame.DirectColor;
-            _outside = Math.Max(ambient.X + color.X, Math.Max(ambient.Y + color.Y, ambient.Z + color.Z));
+            _outdoorColor = ambient + new Vector3(color.X, color.Y, color.Z);
+            _outside = Math.Max(_outdoorColor.X, Math.Max(_outdoorColor.Y, _outdoorColor.Z));
             if (color.LengthSquared() > .000001f)
             {
                 // Map axes are east, south, up. Stretch the ray for Godot's
@@ -118,10 +133,103 @@ internal sealed partial class WorldView
         AddSource(at, flame, id, shape, energy, false);
     }
 
-    private void AddSource(Vector3 at, float flame, ushort id, int shape, float energy, bool carried)
+    private readonly Dictionary<RoomRecord, bool> _litRooms = new();
+    private readonly Dictionary<(int X, int Y, int Z), (RoomRecord Room, int Outward)> _openings = new();
+    private long _roomRefresh;
+    private int _roomMap = -1;
+    private int _roomVersion = -1;
+
+    // Only exterior openings exchange light. Sample opposite sides at the
+    // pane height so a lamp upstairs cannot illuminate a ground-floor window.
+    private void WindowLight(World world, GameObject obj, int height)
+    {
+#if DEBUG
+        if (!Host.UohdShot.WindowLights) return;
+#endif
+        if (!world.Enclosures.TopologyAvailable) return;
+        var center = Position(obj);
+        float distance = new Vector2(center.X - _target.X, center.Z - _target.Z).Length();
+        if (distance >= 20) return;
+        float fade = 1 - Mathf.SmoothStep(14, 20, distance);
+        int z = obj.Z + Math.Clamp(height, 4, 20) / 2;
+        long now = System.Environment.TickCount64;
+        if (_roomMap != world.MapIndex || _roomVersion != world.Enclosures.TopologyVersion)
+        {
+            _openings.Clear();
+            _roomMap = world.MapIndex;
+            _roomVersion = world.Enclosures.TopologyVersion;
+            _roomRefresh = 0;
+        }
+        if (now >= _roomRefresh)
+        {
+            _litRooms.Clear();
+            _roomRefresh = now + 500;
+        }
+        var key = ((int)obj.X, (int)obj.Y, z);
+        if (!_openings.TryGetValue(key, out var opening))
+        {
+            if (_openings.Count >= 1024) _openings.Clear();
+            _openings[key] = opening = FindOpening(world, obj, z);
+        }
+        if (opening.Room == null) return;
+        int axis = opening.Outward;
+        var inside = center - (Math.Abs(axis) == 1 ? Vector3.Right : Vector3.Back) * (.9f * Math.Sign(axis));
+        float day = .55f * CelestialCycle.WindowDaylight(_outside) * fade;
+        if (day > .005f) AddSource(inside, z - obj.Z, 0, 1, day, false, 3);
+        float spill = CelestialCycle.WindowSpill(_outside, true) * fade;
+        if (spill > .005f && RoomHasLamp(world, opening.Room))
+            // Walls sit at the positive edge of their map tile. Keep the
+            // emitter about half a tile behind either face of the pane.
+            AddSource(axis > 0 ? center : inside, Math.Clamp(height, 4, 20) * .8f, 0, 1, spill, false, axis);
+    }
+
+    private static (RoomRecord Room, int Outward) FindOpening(World world, GameObject obj, int z)
+    {
+        var store = world.Enclosures.Store;
+        RoomRecord Room(int dx, int dy)
+        {
+            int x = obj.X + dx, y = obj.Y + dy;
+            foreach (var table in store.AuthoritativeAt(world.MapIndex, x, y))
+            foreach (var room in table.Rooms)
+            {
+                if (room.Boundary || room.Type is not (VolumeType.EnclosedRoom or VolumeType.AtriumOrMezzanine)) continue;
+                foreach (var box in room.Boxes)
+                    if (box.Contains(x * 22 + 11, y * 22 + 11, z)) return room;
+            }
+            return null;
+        }
+        for (int axis = 1; axis <= 2; axis++)
+        {
+            int dx = axis == 1 ? 1 : 0, dy = 1 - dx;
+            var a = Room(-dx, -dy);
+            var b = Room(dx, dy);
+            if ((a == null) == (b == null)) continue;
+            return (a ?? b, a == null ? -axis : axis);
+        }
+        return default;
+    }
+
+    private bool RoomHasLamp(World world, RoomRecord room)
+    {
+        if (_litRooms.TryGetValue(room, out bool lit)) return lit;
+        var data = Client.Game.UO.FileManager.TileData.StaticData;
+        foreach (var box in room.Boxes)
+        for (int x = box.X0 / 22; x <= (box.X1 - 1) / 22; x++)
+        for (int y = box.Y0 / 22; y <= (box.Y1 - 1) / 22; y++)
+        for (var o = world.Map.GetTile(x, y, false); o != null; o = o.TNext)
+        {
+            if (o.IsDestroyed || o is not (Static or Multi or Item { OnGround: true, IsMulti: false })
+                || o.Z < box.Floor - 1 || o.Z >= box.Cap || o.Graphic >= data.Length) continue;
+            if (data[o.Graphic].IsLight && !data[o.Graphic].IsWindow || Forge(o.Graphic))
+                return _litRooms[room] = true;
+        }
+        return _litRooms[room] = false;
+    }
+
+    private void AddSource(Vector3 at, float flame, ushort id, int shape, float energy, bool carried, int windowAxis = 0)
     {
         int ramp = 0;
-        if (ProfileManager.CurrentProfile.UseColoredLights)
+        if (windowAxis == 0 && ProfileManager.CurrentProfile.UseColoredLights)
         {
             if (shape > 200)
             {
@@ -142,7 +250,7 @@ internal sealed partial class WorldView
         var uv = sprite.UV;
         float reach = uv.Width * .5f / Pixels;
         var rect = new Vector4(uv.X + uv.Width * .5f, uv.Y + uv.Height * .5f, uv.Width * .5f, uv.Height * .5f);
-        _sources.Add(new(at + Vector3.Up * (flame * Height), flame * Height, reach, carried, energy, ramp, rect));
+        _sources.Add(new(at + Vector3.Up * (flame * Height), flame * Height, reach, carried, energy, ramp, rect, windowAxis));
     }
 
     // Cover the full cylinder from the fixture's base to its flame, including
@@ -169,6 +277,7 @@ internal sealed partial class WorldView
             var uv = s.Atlas;
             _lightImage.SetPixel(0, i + 1, new Color(p.X, p.Y, p.Z, s.Flame));
             _lightImage.SetPixel(1, i + 1, new Color(uv.X, uv.Y, uv.Z, uv.W));
+            _lightImage.SetPixel(3, i + 1, new Color(s.WindowAxis, _outdoorColor.X, _outdoorColor.Y, _outdoorColor.Z));
             _lightImage.SetPixel(2, i + 1, new Color(s.Reach, s.Energy, s.Ramp, LightRange(s)));
         }
         _lightData.Update(_lightImage);

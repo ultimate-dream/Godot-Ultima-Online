@@ -158,6 +158,8 @@ internal sealed partial class WorldView
         foreach (var batch in _drawn)
             foreach (var entry in batch.Entries)
             {
+                // A shadow-only mesh never participates in drawing or picking.
+                if (entry.ShadowOnly) continue;
                 if (policy.ShouldPeel(entry.Owner)) hidden++;
                 if (entry.Owner is Land tile && tile.Z > world.Player.Z)
                 {

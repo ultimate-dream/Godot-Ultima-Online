@@ -21,8 +21,7 @@ internal sealed partial class WorldView : IDisposable
     internal const string WorldModelsLabel = "3D world models (experimental)";
     internal const string PropsLabel = "3D Props models (experimental)";
     internal const string MobilesLabel = "Draw characters from 3D models (when installed in models3d)";
-    internal const string LightingLabel = "3D lighting (experimental)";
-    internal const string CycleLabel = "Dawn and dusk cycle with perspective sky (experimental, requires 3D lighting)";
+    internal const string LightingLabel = "3D lighting and shadows";
     internal const string FollowLabel = "Lock view to heading";
     internal static readonly string[] Views = { "Original", "Classic", "2:1 isometric", "Perspective" };
     internal static WorldProjection Mode(Profile p) => Available && p.UohdView is >= 1 and <= 3
@@ -31,6 +30,13 @@ internal sealed partial class WorldView : IDisposable
     private readonly SubViewport _viewport = new()
     {
         OwnWorld3D = true, RenderTargetUpdateMode = SubViewport.UpdateMode.Always,
+        // A near pair can use 512px per hemisphere. The remaining
+        // quadrants hold 48 maps at 256px, enough for 24 omni lights.
+        PositionalShadowAtlasSize = 2048,
+        PositionalShadowAtlasQuad0 = Viewport.PositionalShadowAtlasQuadrantSubdiv.Subdiv4,
+        PositionalShadowAtlasQuad1 = Viewport.PositionalShadowAtlasQuadrantSubdiv.Subdiv16,
+        PositionalShadowAtlasQuad2 = Viewport.PositionalShadowAtlasQuadrantSubdiv.Subdiv16,
+        PositionalShadowAtlasQuad3 = Viewport.PositionalShadowAtlasQuadrantSubdiv.Subdiv16,
         CanvasItemDefaultTextureFilter = Viewport.DefaultCanvasItemTextureFilter.Nearest
     };
     private readonly Node3D _root = new();
@@ -264,8 +270,52 @@ internal sealed partial class WorldView : IDisposable
 
     private void Illuminate()
     {
-        _sources.Sort((a, b) => a.Point.DistanceSquaredTo(_target).CompareTo(b.Point.DistanceSquaredTo(_target)));
+        // Height above a town must not collapse all the distance differences
+        // between its lamps. Prioritize the ground footprint while flying.
+        float Distance(Source source)
+        {
+            var delta = source.Point - _target;
+            if (source.Carried && delta.LengthSquared() < 6) return 0;
+            if (_flightScenery) delta.Y = 0;
+            return delta.LengthSquared();
+        }
+        _sources.Sort((a, b) =>
+        {
+            int result = Distance(a).CompareTo(Distance(b));
+            return result != 0 ? result : a.Point.X != b.Point.X ? a.Point.X.CompareTo(b.Point.X) : a.Point.Z.CompareTo(b.Point.Z);
+        });
+        // Bounce light is secondary. Reserve at least three quarters of
+        // the atlas for lamps, and fade the last windows out before eviction.
+        int windows = 0, kept = 0;
+        float windowCutoff = float.PositiveInfinity;
+        for (int i = 0; i < _sources.Count; i++)
+        {
+            var source = _sources[i];
+            if (source.WindowAxis != 0 && ++windows > MaxLights / 4)
+            {
+                windowCutoff = Math.Min(windowCutoff, MathF.Sqrt(Distance(source)));
+                continue;
+            }
+            _sources[kept++] = source;
+        }
+        _sources.RemoveRange(kept, _sources.Count - kept);
         int count = _shaded ? Math.Min(MaxLights, _sources.Count) : 0;
+        // Fade before a source leaves the shadow budget. The torch in
+        // hand stays at full strength even in a crowded room.
+        if (count > 0 && (_sources.Count > count || float.IsFinite(windowCutoff)))
+        {
+            float globalLimit = _sources.Count > count ? MathF.Sqrt(Distance(_sources[count])) : float.PositiveInfinity;
+            for (int i = 0; i < count; i++)
+            {
+                var s = _sources[i];
+                if (s.Carried && Distance(s) == 0) continue;
+                float cutoff = s.WindowAxis == 0 ? globalLimit : Math.Min(globalLimit, windowCutoff);
+                if (!float.IsFinite(cutoff)) continue;
+                float margin = cutoff - MathF.Sqrt(Distance(s));
+                float weight = Mathf.SmoothStep(0, Math.Min(3, Math.Max(.1f, cutoff * .2f)), margin);
+                _sources[i] = s with { Energy = s.Energy * weight };
+            }
+        }
         if (count > 0 || _sun.Visible) UploadLights(count);
         for (int i = 0; i < Math.Max(count, _lights.Count); i++)
         {
@@ -276,7 +326,7 @@ internal sealed partial class WorldView : IDisposable
                     // In light(), LIGHT_COLOR / PI identifies this row of
                     // the source table. The UO atlas supplies the actual colour.
                     LightEnergy = i + 1, OmniAttenuation = 0, LightSpecular = 0,
-                    ShadowEnabled = true, ShadowBias = .035f, ShadowNormalBias = .45f
+                    ShadowEnabled = true, ShadowBias = .035f, ShadowNormalBias = .25f
                 };
                 _root.AddChild(lamp);
                 _lights.Add(lamp);
@@ -352,6 +402,14 @@ internal sealed partial class WorldView : IDisposable
         SelectedObject.Object = hit;
         Illuminate();
 #if DEBUG
+        if (_frame == 30 && Host.UohdShot.CheckWindow is { } expected)
+        {
+            int day = _sources.FindAll(s => s.WindowAxis == 3).Count;
+            int night = _sources.FindAll(s => Math.Abs(s.WindowAxis) is 1 or 2).Count;
+            GD.Print($"[UOHD] Window lights: {day} daylight, {night} spill.");
+            if (expected != (night > 0 ? "spill" : day > 0 ? "day" : "none"))
+                throw new InvalidOperationException($"Expected {expected} window lighting.");
+        }
         if (Host.UohdShot.CheckClock) CheckTime(world, cycle);
         if (Host.UohdShot.CrewReplay is { } ship && _frame is 6 or 12 or 18 or 24 or 30) CheckCrew(world, ship);
         if (Host.UohdShot.Exercise) CheckView(world, camera, hit);
@@ -383,7 +441,10 @@ internal sealed partial class WorldView : IDisposable
         if (_previewTexture != null) _live.Add(_previewTexture);
         foreach (var key in _dynamic.Surfaces.Keys) _live.Add(key.Texture);
         foreach (var batch in _chunks.Values)
+        {
             foreach (var key in batch.Surfaces.Keys) _live.Add(key.Texture);
+            foreach (var key in batch.Blockers.Keys) _live.Add(key.Texture);
+        }
         _unused.Clear();
         foreach (var pair in _actors)
             if (pair.Value.Count == 0) _unused.Add(pair.Key.Texture);

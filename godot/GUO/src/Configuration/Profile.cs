@@ -169,7 +169,7 @@ namespace GUO.Configuration
         public bool UohdProps { get; set; } = true;
         public bool UohdMobileModels { get; set; } = true;
         public bool UohdLighting { get; set; } = true;
-        public bool UseCelestialCycle { get; set; } = true;
+        [JsonIgnore] internal bool UseCelestialCycle { get; set; } = true;
 
         // movements
         public bool EnablePathfind { get; set; }

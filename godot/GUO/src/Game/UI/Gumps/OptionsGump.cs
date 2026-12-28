@@ -163,7 +163,7 @@ namespace GUO.Game.UI.Gumps
         private Combobox _uohdView;
         private Checkbox _uohdModels, _uohdProps, _uohdMobiles, _uohdLighting, _uohdFollow;
         private Checkbox _uohdPeeling, _terrainPeeling;
-        private Checkbox _uohdCycle, _lightingCycle;
+        private Checkbox _videoLighting;
         private const string PeelingLabel = "Room-aware roof peeling (experimental)";
         private readonly NiceButton _uohdTab;
 
@@ -1088,8 +1088,7 @@ namespace GUO.Game.UI.Gumps
                 _uohdProps = view.Add(Option(WorldView.PropsLabel, _currentProfile.UohdProps));
                 _uohdMobiles = view.Add(Option(WorldView.MobilesLabel, _currentProfile.UohdMobileModels));
                 _uohdLighting = view.Add(Option(WorldView.LightingLabel, _currentProfile.UohdLighting));
-                _uohdCycle = view.Add(Option(WorldView.CycleLabel, _currentProfile.UseCelestialCycle));
-                _uohdCycle.ValueChanged += (_, _) => _lightingCycle.IsChecked = _uohdCycle.IsChecked;
+                _uohdLighting.ValueChanged += (_, _) => _videoLighting.IsChecked = _uohdLighting.IsChecked;
                 _uohdPeeling = view.Add(Option(PeelingLabel, _currentProfile.RoomAwareRoofPeeling));
                 _uohdPeeling.ValueChanged += (_, _) => _terrainPeeling.IsChecked = _uohdPeeling.IsChecked;
                 _uohdFollow = view.Add(Option(WorldView.FollowLabel, _currentProfile.UohdFollowHeading));
@@ -2541,8 +2540,8 @@ namespace GUO.Game.UI.Gumps
 
             if (WorldView.Available)
             {
-                _lightingCycle = section3.Add(AddCheckBox(null, WorldView.CycleLabel, _currentProfile.UseCelestialCycle, startX, startY));
-                _lightingCycle.ValueChanged += (_, _) => _uohdCycle.IsChecked = _lightingCycle.IsChecked;
+                _videoLighting = section3.Add(AddCheckBox(null, WorldView.LightingLabel, _currentProfile.UohdLighting, startX, startY));
+                _videoLighting.ValueChanged += (_, _) => _uohdLighting.IsChecked = _videoLighting.IsChecked;
             }
             section3.Add
             (
@@ -4456,7 +4455,6 @@ namespace GUO.Game.UI.Gumps
                         _uohdModels.IsChecked = _uohdProps.IsChecked = _uohdMobiles.IsChecked = _uohdLighting.IsChecked = true;
                         _uohdFollow.IsChecked = false;
                         _uohdPeeling.IsChecked = false;
-                        _uohdCycle.IsChecked = true;
                     }
                     break;
 
@@ -4484,7 +4482,7 @@ namespace GUO.Game.UI.Gumps
                     _lightLevelType.SelectedIndex = 0;
                     _useColoredLights.IsChecked = false;
                     _darkNights.IsChecked = false;
-                    if (_lightingCycle != null) _lightingCycle.IsChecked = true;
+                    if (_videoLighting != null) _videoLighting.IsChecked = true;
                     _enableShadows.IsChecked = true;
                     _enableShadowsStatics.IsChecked = true;
                     _terrainShadowLevel.Value = 15;
@@ -4735,7 +4733,6 @@ namespace GUO.Game.UI.Gumps
                 _currentProfile.UohdProps = _uohdProps.IsChecked;
                 _currentProfile.UohdMobileModels = _uohdMobiles.IsChecked;
                 _currentProfile.UohdLighting = _uohdLighting.IsChecked;
-                _currentProfile.UseCelestialCycle = _uohdCycle.IsChecked;
                 _currentProfile.RoomAwareRoofPeeling = _uohdPeeling.IsChecked;
                 _currentProfile.UohdFollowHeading = _uohdFollow.IsChecked;
             }

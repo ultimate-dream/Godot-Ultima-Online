@@ -23,6 +23,7 @@ internal sealed class WorldSurface : IDisposable
     private int _firstVertex, _firstIndex;
     private bool _dynamic;
     internal int Count => _points.Count;
+    internal void ShadowsOnly() => _instance.CastShadow = GeometryInstance3D.ShadowCastingSetting.ShadowsOnly;
     internal void SetVisible(bool visible) => _instance.Visible = visible;
 
     // Retention includes the CPU picking lists and an estimate of the packed GPU mesh.

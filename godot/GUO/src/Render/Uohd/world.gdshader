@@ -251,6 +251,15 @@ void light() {
                 float shadow = min(1.0, ATTENUATION / max(fade * fade, 0.0001));
                 float gray = clamp(reach * facing * shadow * params.y, 0.0, 1.0);
                 gain = vec3(gray);
+                vec4 window_data = texelFetch(light_data, ivec2(3, row), 0);
+                float axis = window_data.x;
+                if (axis == 3.0) {
+                    gain *= min(window_data.yzw, vec3(1.0));
+                } else if (axis != 0.0) {
+                    float through = (abs(axis) < 1.5 ? delta.x : delta.z) * sign(axis);
+                    gain *= through > 0.9 && n.y > 0.1 && delta.y < 0.0
+                        ? vec3(1.0, 0.72, 0.42) : vec3(0.0);
+                }
                 if (params.z > 0.0 && gray > 0.0)
                     gain = textureLod(light_ramps, vec2(gray, (params.z - 0.5) / 63.0), 0.0).rgb;
                 if (params.z < 0.0) {

@@ -14,7 +14,7 @@ namespace GUO.Renderer.Uohd;
 
 internal sealed partial class WorldView
 {
-    private readonly record struct Entry(GameObject Owner, ushort Id, ushort Hue, Vector3 At, bool Highlight, Basis Rotation, int Steering);
+    private readonly record struct Entry(GameObject Owner, ushort Id, ushort Hue, Vector3 At, bool Highlight, Basis Rotation, int Steering, bool ShadowOnly = false);
     private readonly List<Entry> _scratch = new();
     // Moving ships and camera-facing art must not invalidate the map underneath.
     private readonly Batch _dynamic = new();
@@ -118,6 +118,7 @@ internal sealed partial class WorldView
             if (Hidden == hidden) return;
             Hidden = hidden;
             foreach (var surface in Surfaces.Values) surface.SetVisible(!hidden);
+            foreach (var surface in Blockers.Values) surface.SetVisible(!hidden);
         }
         internal (int Ground, int Max, int Season, bool HideRoofs, bool Vegetation) Visibility;
         internal bool Models, Props, Low, RegisterRoofs;
@@ -127,10 +128,13 @@ internal sealed partial class WorldView
         internal readonly List<Billboard> Cards = new();
         internal readonly List<Entry> Entries = new();
         internal readonly Dictionary<(Texture2D Texture, bool Emitter), WorldSurface> Surfaces = new();
+        internal readonly Dictionary<(Texture2D Texture, bool Emitter), WorldSurface> Blockers = new();
         public void Dispose()
         {
             foreach (var surface in Surfaces.Values) surface.Dispose();
             Surfaces.Clear();
+            foreach (var surface in Blockers.Values) surface.Dispose();
+            Blockers.Clear();
             Cards.Clear();
             Entries.Clear();
         }
@@ -147,10 +151,10 @@ internal sealed partial class WorldView
     private int Gather(World world, Profile profile, int maxZ, int maxGround, bool hideRoofs)
     {
         // All three cameras orbit the same modelled buildings.
-        var models = profile.UohdWorldModels && !hideRoofs ? _models : null;
+        var models = profile.UohdWorldModels && (!hideRoofs || _shaded) ? _models : null;
         bool localCut = _mode == WorldProjection.Perspective && world.RoofPeeling.Enabled;
         if (!localCut) RoofCutaway.Reset();
-        WorldModelRoofSupport.Begin(models, localCut ? int.MaxValue : maxZ);
+        WorldModelRoofSupport.Begin(models, localCut || hideRoofs ? int.MaxValue : maxZ);
         try { return GatherChunks(world, profile, maxZ, maxGround, hideRoofs, localCut); }
         finally { WorldModelRoofSupport.End(); }
     }
@@ -239,7 +243,10 @@ internal sealed partial class WorldView
                 if (landOnly && o is not Land) continue;
                 if (o is not (Land or Static)) batch.StaticOnly = false;
                 if (o.IsDestroyed || !o.AllowedToDraw && o is not Land) continue;
-                if (world.RoofPeeling.ShouldPeel(o)) continue;
+                // A camera cut must not open a skylight. Keep structural
+                // casters in the chunk, separate from visible/pickable surfaces.
+                bool peeled = world.RoofPeeling.ShouldPeel(o);
+                if (peeled && o is Land or Mobile) continue;
                 if (o is Mobile mobile)
                 {
                     if (localCut ? !RoofCutaway.Hides(mobile) : o.Z < maxZ) _mobiles.Add(mobile);
@@ -254,13 +261,24 @@ internal sealed partial class WorldView
                 else
                 {
                     if (o is not (Static or Multi or Item or GameEffect) || id >= data.Length) continue;
-                    if (localCut ? RoofCutaway.Hides(o) : o.Z >= maxZ) continue;
                     ref var tile = ref data[id];
-                    if (tile.IsAnimated || tile.IsLight || Forge(id)) batch.StaticOnly = false;
-                    if ((!localCut && hideRoofs && tile.IsRoof) || (profile.HideVegetation && tile.IsFoliage)
-                        || !FoliageVisibility.IsVisible(id, tile.IsFoliage, tile.IsMultiMovable, world.Season)) continue;
-                    if (_shaded && _daylight.X < 1 && !tile.IsWindow && (tile.IsLight || Forge(id)))
+                    if (tile.IsAnimated || tile.IsLight && !tile.IsWindow || Forge(id)) batch.StaticOnly = false;
+                    if (tile.IsWindow)
+                    {
+                        if (distance <= 28) batch.StaticOnly = false;
+                        if (_shaded) WindowLight(world, o, tile.Height);
+                    }
+                    else if (_shaded && _daylight.X < 1 && (tile.IsLight || Forge(id)))
                         AddFixture(o, id, tile);
+                    if (peeled || (localCut ? RoofCutaway.Hides(o) : o.Z >= maxZ || hideRoofs && tile.IsRoof))
+                    {
+                        if (_shaded && profile.UohdWorldModels && !far && o is Static or Multi or Item &&
+                            (tile.IsRoof || tile.IsWall || tile.IsWindow || tile.IsSurface && tile.Height <= 3))
+                            _scratch.Add(new(o, id, 0, Position(o), false, Basis.Identity, 0, true));
+                        continue;
+                    }
+                    if ((profile.HideVegetation && tile.IsFoliage)
+                        || !FoliageVisibility.IsVisible(id, tile.IsFoliage, tile.IsMultiMovable, world.Season)) continue;
                     if (o is GameEffect { AnimationGraphic: < 0xffff } effect) id = effect.AnimationGraphic;
                     else if (tile.IsAnimated && _models?.Enabled(id, profile.UohdWorldModels, profile.UohdProps) != true)
                         id = (ushort)(id + Client.Game.UO.FileManager.Arts.File.GetValidRefEntry(id + 0x4000).AnimOffset);
@@ -339,7 +357,26 @@ internal sealed partial class WorldView
                 batch.Entries.AddRange(_scratch);
                 foreach (var entry in _scratch)
                 {
-                    if (entry.Owner is Land land) Terrain(batch, land, entry.Id);
+                    if (entry.ShadowOnly)
+                    {
+                        if (_models.TryGet(entry.Id, batch.Low, out var blocker, out var page))
+                        {
+                            var at = entry.At - new Vector3(.5f, 0, .5f);
+                            if (data[entry.Id].IsRoof && batch.RegisterRoofs)
+                            {
+                                var (shift, lift) = RoofRegistration.Resolve(entry.Owner);
+                                at += new Vector3(shift, lift * Height, shift);
+                            }
+                            if (entry.Id == entry.Owner.Graphic && (data[entry.Id].IsRoof || WorldModelRoofSupport.IsWallPiece(entry.Id)))
+                            {
+                                batch.NeedsNeighbours = true;
+                                if (Architecture(batch, entry.Owner, data[entry.Id].IsRoof, at, default, false, shadowOnly: true)) continue;
+                            }
+                            var surface = Surface(batch.Blockers, page);
+                            _models.Append(surface, blocker, at, default, Basis.Identity, 0);
+                        }
+                    }
+                    else if (entry.Owner is Land land) Terrain(batch, land, entry.Id);
                     else
                     {
                         batch.NeedsNeighbours = true;
@@ -348,6 +385,12 @@ internal sealed partial class WorldView
                 }
                 batch.Structure = batch.NeedsNeighbours ? Neighbours() : 0;
                 batch.Bytes = 256 + 64L * batch.Entries.Capacity + 128L * batch.Cards.Capacity;
+                foreach (var surface in batch.Blockers.Values)
+                {
+                    surface.ShadowsOnly();
+                    surface.Upload();
+                    batch.Bytes += surface.RetainedBytes;
+                }
                 foreach (var surface in batch.Surfaces.Values)
                 {
                     surface.Upload();
@@ -460,7 +503,7 @@ internal sealed partial class WorldView
         surface.Finish(land);
     }
 
-    private bool Architecture(Batch batch, GameObject owner, bool roof, Vector3 at, Vector2 hue, bool emitter)
+    private bool Architecture(Batch batch, GameObject owner, bool roof, Vector3 at, Vector2 hue, bool emitter, bool shadowOnly = false)
     {
         if (!WorldModelRenderer.TryGetLightGeometry(owner, out var model)) return false;
         WorldModel extra = null;
@@ -477,7 +520,7 @@ internal sealed partial class WorldView
         if (!_models.TryPage(model.Page, batch.Low, out var page)
             || extra != null && !_models.TryPage(extra.Page, batch.Low, out finish)) return false;
 #if DEBUG
-        if (_frame == 1 && Host.UohdShot.RoofCheck != null)
+        if (!shadowOnly && _frame == 1 && Host.UohdShot.RoofCheck != null)
         {
             if (roof) _visibleRoofs++;
             if (roof && batch.RegisterRoofs && RoofRegistration.Of(owner) != 0) _registeredRoofs++;
@@ -492,18 +535,18 @@ internal sealed partial class WorldView
         void Submit(WorldModel part, ImageTexture texture)
         {
             if (part.Indices.Length == 0) return;
-            var surface = Surface(batch.Surfaces, texture, emitter);
+            var surface = Surface(shadowOnly ? batch.Blockers : batch.Surfaces, texture, emitter);
             var tint = hue;
             if (roof && part != extra) tint.Y += WorldSurface.RoofFace;
             WorldModels.Append(surface, part, at, tint);
             if (roof && part != extra) JoinRoof(surface, owner, part, at, tint);
-            surface.Finish(owner);
+            if (!shadowOnly) surface.Finish(owner);
         }
     }
 
     private void Prop(Batch batch, Entry entry)
     {
-        var (owner, id, color, center, highlight, rotation, steering) = entry;
+        var (owner, id, color, center, highlight, rotation, steering, _) = entry;
         ref var tile = ref Client.Game.UO.FileManager.TileData.StaticData[id];
         var hue = highlight ? Hue(Constants.HIGHLIGHT_CURRENT_OBJECT_HUE) : Hue(color, tile.IsPartialHue);
         // Equal-depth art (notably trunk + leaves) follows the tile's draw
@@ -551,7 +594,7 @@ internal sealed partial class WorldView
             at.Y += ship ? 0 : tabletop ? WorldModelPerspectiveGeometry.ContactLift
                 : overlay ? WorldModelPerspectiveGeometry.OverlayLift
                 : tile.IsSurface || tile.IsBridge || tile.IsRoof ? WorldModelPerspectiveGeometry.SurfaceLift : 0;
-            if (WorldModelRoofSupport.Filling && batch != _dynamic && !ship && owner.Graphic == id
+            if (WorldModelRoofSupport.Filling && !batch.Visibility.HideRoofs && batch != _dynamic && !ship && owner.Graphic == id
                 && owner is Static or Multi or Item { OnGround: true, IsMulti: false }
                 && (tile.IsRoof || WorldModelRoofSupport.IsWallPiece(id))
                 && Architecture(batch, owner, tile.IsRoof, at, hue, emitter)) return;
@@ -583,7 +626,20 @@ internal sealed partial class WorldView
                 // On unpacked sprite art bit 16 denotes a filtered tree.
                 hue.Y += 16;
             }
-            var card = new Billboard(entry with { At = center }, sprite, hue, emitter, offset);
+            // Low sprites contain a foreshortened ground footprint. Keep the
+            // visible art camera-facing but cast from a short, fixed silhouette.
+            bool low = batch != _dynamic && !emitter && tile.Height <= 5 && tile.Name is { } propName &&
+                (propName.EndsWith("rock", StringComparison.OrdinalIgnoreCase) ||
+                 propName.EndsWith("rocks", StringComparison.OrdinalIgnoreCase) ||
+                 propName.EndsWith("mushroom", StringComparison.OrdinalIgnoreCase) ||
+                 propName.EndsWith("mushrooms", StringComparison.OrdinalIgnoreCase));
+            if (low)
+            {
+                var shadow = Surface(batch.Blockers, sprite.Texture);
+                Card(shadow, center, sprite, -sprite.UV.Width * .5f, 22 - sprite.UV.Height, false,
+                    hue, Vector3.Up * .65f, new Vector3(.707107f, 0, .707107f), new Vector3(.707107f, 0, -.707107f));
+            }
+            var card = new Billboard(entry with { At = center }, sprite, hue, emitter || low, offset);
             if (batch == _dynamic) DrawCard(card);
             else batch.Cards.Add(card);
             return;
@@ -830,7 +886,7 @@ internal sealed partial class WorldView
         surface.Finish(card.Entry.Owner, card.Entry.Id);
     }
 
-    private void Card(WorldSurface surface, Vector3 center, SpriteInfo sprite, float x, float y, bool flip, Vector2 hue, Vector3 up, Vector3 normal)
+    private void Card(WorldSurface surface, Vector3 center, SpriteInfo sprite, float x, float y, bool flip, Vector2 hue, Vector3 up, Vector3 normal, Vector3? right = null)
     {
         int start = surface.Count;
         var rect = sprite.UV;
@@ -839,7 +895,7 @@ internal sealed partial class WorldView
         {
             int u = i % 2, v = i / 2;
             var uv = new Vector2(rect.X + (flip ? 1 - u : u) * rect.Width, rect.Y + v * rect.Height) / size;
-            var point = center + (_right * (x + u * rect.Width) - up * (y + v * rect.Height)) / Pixels;
+            var point = center + ((right ?? _right) * (x + u * rect.Width) - up * (y + v * rect.Height)) / Pixels;
             surface.Vertex(point, normal, uv, hue);
         }
         surface.Quad(start);

@@ -173,10 +173,12 @@ and the character rises above it.
 
 ## Scope and checks
 
-With the dawn and dusk option enabled, sample the shared world clock once
+With 3D lighting and shadows enabled, sample the shared world clock once
 per frame, rounding down to whole game minutes. Both clients use
 `UltimateProtocol/shared/celestial/CelestialCycle.cs` to evaluate the
-local sun, facet moons and sky colours. A single directional shadow map
+local sun, facet moons and sky colours. The sun follows the June solstice
+at 40° north. Shard dungeon darkness and absolute custom brightness
+override the sky. A single directional shadow map
 follows the sun by day and the strongest visible moon at night. Use the
 stretched direction for shadow casting and map-space normals for shading.
 The direction and colour occupy the final row of the light texture,
@@ -190,7 +192,10 @@ the gradient, stars, sun and shaded moon discs.
 
 The world shader applies ambient light to display colours. The nearest
 24 local lights use the original light.mul shapes and colour ramps.
-Godot shadow maps handle occlusion. Each omni light's energy identifies
+Godot shadow maps handle occlusion. Nearby peeled architecture continues
+to cast shadows. Up to six of these lights can provide window fill or
+warm spill from a lit room. Fade sources approaching the budget limit,
+ranking by ground distance in flight. Each omni light's energy identifies
 its row in a shared texture of positions, atlas bounds and intensities.
 The shader undoes the camera stretch before measuring light falloff.
 Limit flames to the space below
