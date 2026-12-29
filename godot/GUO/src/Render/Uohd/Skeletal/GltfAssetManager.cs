@@ -224,6 +224,21 @@ namespace GUO.Renderer.Uohd.Skeletal
                             [0] = walk.WithPhase(offset.GetValue<int>())
                         };
                     }
+                    // Keep a variant's stance local to selected actions. The donor
+                    // and all other actions continue to use the original channels.
+                    if (json["poseOffsets"] is JsonNode poses)
+                    {
+                        if (poses is not JsonObject actions)
+                            throw new InvalidDataException("Expected per-action pose offsets");
+                        variant.Clips = new Dictionary<int, AnimationClip>(variant.Clips);
+                        foreach (var (key, pose) in actions)
+                        {
+                            if (!int.TryParse(key, out int action) || pose is not JsonObject rotations ||
+                                !variant.Clips.TryGetValue(action, out var clip))
+                                throw new InvalidDataException($"Invalid pose for action {key}");
+                            variant.Clips[action] = clip.WithPose(variant.Skeleton, rotations);
+                        }
+                    }
                     // Registration is in original sprite pixels, independent of physical scale.
                     if (json["placement_y_px"] is JsonNode placement)
                     {
@@ -264,6 +279,12 @@ namespace GUO.Renderer.Uohd.Skeletal
                                 throw new InvalidDataException($"Model alias equipment anim {eqAnim} (sourceBody {eqSourceBody}) failed to load");
                             if (eqScale != Vector3.One)
                                 eqModel = eqModel.WithEquipmentScale(eqScale);
+                            if (eqObj["gripPose"] is JsonNode grip)
+                            {
+                                if (eqLayer is not (1 or 2) || grip is not JsonObject rotations)
+                                    throw new InvalidDataException("Expected joint rotations on a held item");
+                                variant.Skeleton = variant.Skeleton.WithGrip(rotations);
+                            }
                             defaultEq.Add((eqModel, (ushort)eqAnim, eqLayer, (ushort)eqHue));
                         }
                         variant.DefaultEquipment = defaultEq;
@@ -414,6 +435,33 @@ namespace GUO.Renderer.Uohd.Skeletal
 
         private Matrix4x4? _proportions;
 
+        // Equipment offsets live on the alias, never on the cached donor or its clips.
+        // Compose in joint space so the fingers keep their curl through a wrist swing.
+        internal Dictionary<int, Quaternion> Grip { get; private set; }
+
+        internal Skeleton WithGrip(JsonObject rotations)
+        {
+            var result = (Skeleton)MemberwiseClone();
+            result.Grip = ReadOffsets(rotations, Grip);
+            return result;
+        }
+
+        internal Dictionary<int, Quaternion> ReadOffsets(JsonObject rotations, Dictionary<int, Quaternion> existing)
+        {
+            var result = existing == null ? new Dictionary<int, Quaternion>() : new(existing);
+            foreach (var (name, value) in rotations)
+            {
+                if (!Index.TryGetValue(name, out int node) || value is not JsonArray q || q.Count != 4)
+                    throw new InvalidDataException($"Invalid pose joint {name}");
+                float Component(int i) => q[i]?.GetValue<float>() ?? float.NaN;
+                var offset = new Quaternion(Component(0), Component(1), Component(2), Component(3));
+                if (!float.IsFinite(offset.LengthSquared()) || MathF.Abs(offset.LengthSquared() - 1) > .001f ||
+                    !result.TryAdd(node, Quaternion.Normalize(offset)))
+                    throw new InvalidDataException($"Invalid or repeated pose rotation for {name}");
+            }
+            return result;
+        }
+
         // Apply once at each root, in model space. The ground plane and
         // articulated joint lengths stay consistent through every action.
         internal Skeleton WithProportions(Vector3 axes)
@@ -444,6 +492,14 @@ namespace GUO.Renderer.Uohd.Skeletal
         public const float FPS = 12f;
 
         private int _phaseFrames;
+        private Dictionary<int, Quaternion> _pose;
+
+        internal AnimationClip WithPose(Skeleton skeleton, JsonObject rotations)
+        {
+            var result = (AnimationClip)MemberwiseClone();
+            result._pose = skeleton.ReadOffsets(rotations, _pose);
+            return result;
+        }
 
         internal AnimationClip WithPhase(int offset)
         {
@@ -565,6 +621,13 @@ namespace GUO.Renderer.Uohd.Skeletal
                         break;
                 }
             }
+
+            if (_pose != null)
+                foreach (var (node, delta) in _pose)
+                    r[node] *= delta;
+            if (skeleton.Grip != null)
+                foreach (var (node, offset) in skeleton.Grip)
+                    r[node] *= offset;
 
             for (int i = 0; i < n; i++)
             {
