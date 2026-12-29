@@ -90,7 +90,7 @@ internal static class Mounts
     }
 
     // Includes nightmares and dark steeds that share a horse rig and its planted rear.
-    internal static bool IsHorseBody(ushort body) => body is 200 or 204 or 226 or 228 or 114 or 116 or 177 or 178 or 179;
+    internal static bool IsHorseBody(ushort body) => body is 200 or 204 or 226 or 228 or 114 or 116 or 117 or 177 or 178 or 179;
 
     // New animal art uses the animal body and its own locomotion groups, not the classic
     // mount-layer TileData.AnimID. Consume the selected rider group so fixed-pose captures

@@ -179,6 +179,22 @@ must ease from 90° to 112.5° and back. Down then sends a backward step,
 moving six units south while facing north with yaw still at 90°. Expect
 `[UOHD] Classic heading lock arrow turns and backpedal passed.`
 
+### Elementals and blade spirit
+
+With the offline environment above and a matching creature pack, run
+
+```sh
+GUO_UOHD_CASE=element-flow GUO_UOHD_ORBIT_OUT="$(mktemp -d)/elements" \
+  GUO_ENGINE_ARGS="--fixed-fps 60" launchers/game/play.sh --silent --window-size 1024x768 --shot-after 100
+```
+
+Check the six skeletal mobiles in the log. The first eight frames keep the
+camera still. Look for rotating mist, shifting flame tips, ripples in the
+pool, blue rays around the wisp's white center and both tiers of blades
+turning continuously. The final three angles show how each effect follows
+the mesh. The fixture enables `animate_creatures`. Ordinary offline shots
+freeze these material and blade clocks while the usual action poses run.
+
 ### Camera rotation regression checks
 
 Use the exports above and a 1200 × 900 **world viewport**. The launcher size

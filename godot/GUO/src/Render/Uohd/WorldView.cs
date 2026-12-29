@@ -52,6 +52,7 @@ internal sealed partial class WorldView : IDisposable
     private readonly HashSet<Texture2D> _live = new();
     private readonly List<Texture2D> _unused = new();
     private readonly Dictionary<Texture2D, ShaderMaterial> _materials = new();
+    private Shader _flowShader;
     private readonly Shader _shader = GD.Load<Shader>("res://src/Render/Uohd/world.gdshader");
     private readonly Dictionary<Chunk, Batch> _chunks = new();
     private readonly List<Chunk> _retired = new();
@@ -245,10 +246,14 @@ internal sealed partial class WorldView : IDisposable
         obj.UpdateTextCoordsV();
     }
 
-    private ShaderMaterial Material(Texture2D texture)
+    private ShaderMaterial Material(Texture2D texture, bool translucent = false)
     {
         if (_materials.TryGetValue(texture, out var material)) return material;
-        material = new ShaderMaterial { Shader = _shader };
+        // Writing ALPHA moves a Godot material to the transparent queue even
+        // if it is always 1. Keep opaque terrain and actors on the original pass.
+        if (translucent)
+            _flowShader ??= new Shader { Code = "#define UOHD_FLOW_ALPHA\n" + _shader.Code };
+        material = new ShaderMaterial { Shader = translucent ? _flowShader : _shader };
         bool page = _models?.Mask(texture) != null;
         material.SetShaderParameter(page ? "page_art" : "art", texture);
         material.SetShaderParameter("grid_weight", _gridWeight);
@@ -478,6 +483,7 @@ internal sealed partial class WorldView : IDisposable
         DisposeModels();
         if (GodotObject.IsInstanceValid(_viewport)) _viewport.QueueFree();
         foreach (var material in _materials.Values) material.Dispose();
+        _flowShader?.Dispose();
         _models?.Dispose();
         _terrain.Dispose();
         _lightData.Dispose();

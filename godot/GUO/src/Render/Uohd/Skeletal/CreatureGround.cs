@@ -118,6 +118,30 @@ internal sealed class CreatureGround
 
     internal float Height(System.Numerics.Vector3 p) => Height(Offset(p));
 
+    // A continuous footprint, unlike separate feet, needs a distributed
+    // correction. Reject shelves and gaps before deforming a pool or roots.
+    internal float BaseLift(System.Numerics.Vector3 p)
+    {
+        if (p.Y >= .82f || p.Y < -.04f) return 0;
+        var delta = Offset(p);
+        float floor = Height(delta);
+        if (MathF.Abs(floor) > .40f || floor == 0) return 0;
+        float centre = Height(System.Numerics.Vector2.Zero);
+        if (MathF.Abs(centre) > .16f) return 0;
+        float mid = Height(delta * .5f);
+        float kink = MathF.Abs(mid - (centre + floor) * .5f);
+        float slope = MathF.Abs(floor - centre) / MathF.Max(.12f, MathF.Sqrt(p.X * p.X + p.Z * p.Z));
+        float support = 1 - Smooth(.05f, .11f, kink);
+        support *= (1 - Smooth(.25f, .40f, MathF.Abs(floor))) * (1 - Smooth(.26f, .42f, slope));
+        return floor * support * (1 - Smooth(.09f, .82f, p.Y));
+
+        static float Smooth(float a, float b, float x)
+        {
+            float t = Math.Clamp((x - a) / (b - a), 0f, 1f);
+            return t * t * (3 - 2 * t);
+        }
+    }
+
     // Start the bend before a tail segment reaches a parapet. Leave full
     // walls to the clip plane and keep the foot targets on the floor.
     internal float TailHeight(System.Numerics.Vector3 p)

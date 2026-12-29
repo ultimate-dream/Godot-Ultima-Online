@@ -14,6 +14,7 @@ internal sealed class WorldSurface : IDisposable
     private readonly List<Vector3> _points = new(), _normals = new();
     private readonly List<Vector2> _uv = new(), _hues = new();
     private readonly List<Color> _colors = new();
+    private List<Vector4> _flow;
     private readonly List<int> _indices = new();
     private readonly List<Part> _parts = new();
     private readonly record struct Part(GameObject Owner, Aabb Bounds, int Start, int End, ushort? Art, float DepthOffset);
@@ -29,7 +30,7 @@ internal sealed class WorldSurface : IDisposable
     // Retention includes the CPU picking lists and an estimate of the packed GPU mesh.
     internal long RetainedBytes => 512L + 12L * (_points.Capacity + _normals.Capacity)
         + 8L * (_uv.Capacity + _hues.Capacity) + 48L * _parts.Capacity + 4L * _indices.Capacity
-        + 32L * Count + 4L * _indices.Count;
+        + 32L * Count + 4L * _indices.Count + 16L * ((_flow?.Capacity ?? 0) + (_flow?.Count ?? 0));
     // A surface batches one atlas. Avoid a native call for every billboard
     // while still picking up atlas changes on the next frame.
     private Vector2? _atlasSize;
@@ -84,6 +85,15 @@ internal sealed class WorldSurface : IDisposable
 
     internal void Tint(Color color) => _colors.Add(color);
 
+    // Non-textured wisps share the white atlas with ordinary vertex colors.
+    // Populate CUSTOM0 only on batches containing animated material.
+    internal void FlowQuad(Vector4 value)
+    {
+        _flow ??= new();
+        while (_flow.Count < Count - 4) _flow.Add(default);
+        for (int i = 0; i < 4; i++) _flow.Add(value);
+    }
+
 #if DEBUG
     // Inspect the actual submitted mobile vertices, including cached frames.
     internal bool CheckPixels(out bool edge, out bool solid)
@@ -134,6 +144,7 @@ internal sealed class WorldSurface : IDisposable
     internal void Reset()
     {
         _dynamic = true;
+        _flow?.Clear();
         _atlasSize = null;
         if (!_localMesh) _mesh.ClearSurfaces();
         _points.Clear(); _colors.Clear(); _normals.Clear(); _hues.Clear(); _uv.Clear(); _indices.Clear(); _parts.Clear();
@@ -147,6 +158,7 @@ internal sealed class WorldSurface : IDisposable
     private Color[] _tints;
     private int[] _triangles;
     private bool _localMesh;
+    private bool _submittedFlow;
     private int _submittedCount, _submittedIndices, _submittedColors;
 
     // Skinned vertices are already relative to the camera target. Compare
@@ -172,7 +184,7 @@ internal sealed class WorldSurface : IDisposable
         // GPU mesh, and clear it when the last mobile leaves this atlas.
         if (_localMesh)
         {
-            if (localOrigin is { } position && _submittedCount == Count &&
+            if (!_submittedFlow && _flow is not { Count: > 0 } && localOrigin is { } position && _submittedCount == Count &&
                 _submittedIndices == _indices.Count && _submittedColors == _colors.Count &&
                 Unchanged(_points, _vertices) &&
                 Unchanged(_normals, _directions) && Unchanged(_uv, _texcoords) &&
@@ -207,7 +219,15 @@ internal sealed class WorldSurface : IDisposable
         arrays[(int)Mesh.ArrayType.TexUV] = Variant.CreateFrom(Stage(_uv, ref _texcoords, localOrigin.HasValue));
         arrays[(int)Mesh.ArrayType.TexUV2] = Variant.CreateFrom(Stage(_hues, ref _modes, localOrigin.HasValue));
         arrays[(int)Mesh.ArrayType.Index] = Variant.CreateFrom(Stage(_indices, ref _triangles, localOrigin.HasValue));
-        _mesh.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles, arrays);
+        Mesh.ArrayFormat format = 0;
+        _submittedFlow = _flow is { Count: > 0 };
+        if (_submittedFlow)
+        {
+            while (_flow.Count < Count) _flow.Add(default);
+            arrays[(int)Mesh.ArrayType.Custom0] = Variant.CreateFrom(MemoryMarshal.Cast<Vector4, float>(CollectionsMarshal.AsSpan(_flow)));
+            format = (Mesh.ArrayFormat)((ulong)Mesh.ArrayCustomFormat.RgbaFloat << (int)Mesh.ArrayFormat.FormatCustom0Shift);
+        }
+        _mesh.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles, arrays, flags: format);
         _submittedCount = Count;
         _submittedIndices = _indices.Count;
         _submittedColors = _colors.Count;

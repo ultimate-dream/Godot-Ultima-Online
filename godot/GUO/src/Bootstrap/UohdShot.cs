@@ -29,6 +29,7 @@ internal static class UohdShot
     internal static JsonNode RoomCheck { get; set; }
     internal static string RoofCheck { get; private set; }
     internal static bool Exercise { get; private set; }
+    internal static bool FreezeCreatures { get; private set; }
     internal static bool HidePad { get; private set; }
     internal static int Frame { get; private set; }
     internal static float? CameraYaw, CameraPitch, CameraZoom;
@@ -118,6 +119,7 @@ internal static class UohdShot
         int? bedIndex = (int?)shot["bed_double_click_item"];
         CheckingInput = bedIndex.HasValue || Flag("check_controls", false) || Flag("check_heading", false) || Flag("check_arrows", false);
         FixedCamera = !Flag("chase", false);
+        FreezeCreatures = !Flag("animate_creatures", false);
         int? flightZ = (int?)shot["flight_z"];
         CheckingFlight = flightZ.HasValue && Flag("check_flight", false);
         CheckingInput |= CheckingFlight;

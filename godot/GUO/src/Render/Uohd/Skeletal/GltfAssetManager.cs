@@ -197,11 +197,40 @@ namespace GUO.Renderer.Uohd.Skeletal
                     }
                     else
                         variant = model.WithColor(json["color"]?.GetValue<string>() ?? "_COLOR");
-                    variant.DefaultHue = (ushort)defaultHue;
+                    if (json["body_proportions"] is JsonNode shape)
+                    {
+                        if (!variant.IsAnimal || shape is not JsonArray axes || axes.Count != 3)
+                            throw new InvalidDataException("Expected animal width, height and length");
+                        variant.ApplyProportions(new Vector3(axes[0].GetValue<float>(),
+                            axes[1].GetValue<float>(), axes[2].GetValue<float>()));
+                    }
+                    variant.Flow = variant.Flow.ForAlias(body);
+                    // The standard vortex violet is now shaded within its rotating arcs.
+                    // Continue to honor an explicit server hue or a custom alias palette.
+                    variant.DefaultHue = variant.Flow.Vortex && defaultHue == 20 ? (ushort)0 : (ushort)defaultHue;
                     if (scale != 1f)
                     {
                         variant.Camera.PixelsPerMeter *= scale;
                         variant.ModelScale = scale;
+                    }
+                    // Armed aliases may begin at another key of the same stride.
+                    // Preserve the cached donor and all other actions.
+                    if (json["walk_phase_frames"] is JsonNode offset)
+                    {
+                        if (!model.Clips.TryGetValue(0, out var walk))
+                            throw new InvalidDataException("Model alias requires a walk clip for walk_phase_frames");
+                        variant.Clips = new Dictionary<int, AnimationClip>(model.Clips)
+                        {
+                            [0] = walk.WithPhase(offset.GetValue<int>())
+                        };
+                    }
+                    // Registration is in original sprite pixels, independent of physical scale.
+                    if (json["placement_y_px"] is JsonNode placement)
+                    {
+                        float y = placement.GetValue<float>();
+                        if (!float.IsFinite(y) || MathF.Abs(y) > 64)
+                            throw new InvalidDataException("Model alias placement_y_px must be within ±64 pixels");
+                        variant.Camera.PlacementY = y;
                     }
                     if (json["equipment"] is JsonArray eqArray && eqArray.Count > 0)
                     {
@@ -362,7 +391,7 @@ namespace GUO.Renderer.Uohd.Skeletal
     {
         public float Elevation;      // radians
         public float PixelsPerMeter;
-        public float PlacementX;
+        public float PlacementX, PlacementY;
 
         public static ImpostorCamera Default => new ImpostorCamera
         {
@@ -383,11 +412,28 @@ namespace GUO.Renderer.Uohd.Skeletal
         public int[] Order;           // parents before children
         public Dictionary<string, int> Index;
 
+        private Matrix4x4? _proportions;
+
+        // Apply once at each root, in model space. The ground plane and
+        // articulated joint lengths stay consistent through every action.
+        internal Skeleton WithProportions(Vector3 axes)
+        {
+            static bool Valid(float v) => float.IsFinite(v) && v > .1f && v <= 4;
+            if (!Valid(axes.X) || !Valid(axes.Y) || !Valid(axes.Z))
+                throw new InvalidDataException("Invalid animal proportions");
+            var result = (Skeleton)MemberwiseClone();
+            result._proportions = Matrix4x4.CreateScale(axes);
+            result.RestGlobal = new Matrix4x4[RestLocal.Length];
+            result.Globals(RestLocal, result.RestGlobal);
+            return result;
+        }
+
         public void Globals(Matrix4x4[] locals, Matrix4x4[] globals)
         {
             foreach (int i in Order)
             {
-                globals[i] = Parent[i] < 0 ? locals[i] : locals[i] * globals[Parent[i]];
+                globals[i] = Parent[i] >= 0 ? locals[i] * globals[Parent[i]]
+                    : _proportions is Matrix4x4 shape ? locals[i] * shape : locals[i];
             }
         }
     }
@@ -396,6 +442,24 @@ namespace GUO.Renderer.Uohd.Skeletal
     internal sealed class AnimationClip
     {
         public const float FPS = 12f;
+
+        private int _phaseFrames;
+
+        internal AnimationClip WithPhase(int offset)
+        {
+            if (FrameCount <= 1 || offset <= -FrameCount || offset >= FrameCount)
+                throw new InvalidDataException("Walk phase must be shorter than one cycle");
+            var alias = (AnimationClip)MemberwiseClone();
+            alias._phaseFrames = offset;
+            return alias;
+        }
+
+        internal float PhasedFrame(float frame)
+        {
+            if (_phaseFrames == 0) return frame;
+            float key = (frame + _phaseFrames) % FrameCount;
+            return key < 0 ? key + FrameCount : key;
+        }
 
         public int FrameCount;
         public bool PlantedRear;
@@ -446,6 +510,7 @@ namespace GUO.Renderer.Uohd.Skeletal
         // past the last key blend back into the first (a cycle's last in-between poses).
         public void Sample(Skeleton skeleton, float frame, Matrix4x4[] locals, bool loop = false)
         {
+            if (_phaseFrames != 0) { frame = PhasedFrame(frame); loop = true; }
             bool between = frame != MathF.Floor(frame);
             int n = skeleton.Names.Length;
             Span<Vector3> t = n <= 256 ? stackalloc Vector3[n] : new Vector3[n];
@@ -536,6 +601,7 @@ namespace GUO.Renderer.Uohd.Skeletal
         // after the last key blend back to the first, just like the transform channels.
         public float[] SampleWeights(int node, float frame, bool loop = false)
         {
+            if (_phaseFrames != 0) { frame = PhasedFrame(frame); loop = true; }
             float time = frame / FPS;
 
             foreach (Channel c in Channels)
@@ -608,6 +674,8 @@ namespace GUO.Renderer.Uohd.Skeletal
         // 1 run, 2 idle...), not the human ones.
         public bool IsAnimal;
         internal bool IsCreature;
+        internal bool BroadBase => IsCreature && (Skeleton.Index.ContainsKey("mound") || Skeleton.Index.ContainsKey("buttress_0"));
+        internal ElementFlow Flow;
         internal bool UsesDonorTopology;
         internal byte? CreatureRunAction;
 
@@ -649,6 +717,16 @@ namespace GUO.Renderer.Uohd.Skeletal
             var variant = (GltfModel)MemberwiseClone();
             variant.Meshes = Meshes.ConvertAll(mesh => mesh.WithBaseColorGain(gain, palette));
             return variant;
+        }
+
+        internal void ApplyProportions(Vector3 axes)
+        {
+            Skeleton = Skeleton.WithProportions(axes);
+            Meshes = Meshes.ConvertAll(mesh => mesh.WithScaledNormals());
+            var idle = _idleGlobals;
+            if (idle != null)
+                _idleGlobals = new Lazy<Matrix4x4[]>(() =>
+                    Array.ConvertAll(idle.Value, m => m * Matrix4x4.CreateScale(axes)));
         }
 
         internal GltfModel WithEquipmentScale(Vector3 scale)
@@ -746,6 +824,8 @@ namespace GUO.Renderer.Uohd.Skeletal
             JsonNode sceneMetadata = root.DefaultScene?.Extras?["uohd"];
             model.IsAnimal = sceneMetadata?["kind"]?.GetValue<string>() == "animal";
             model.IsCreature = sceneMetadata?["kind"]?.GetValue<string>() == "creature";
+            if (model.IsCreature && sceneMetadata?["body_id"] is JsonValue id && id.TryGetValue(out int bodyId))
+                model.Flow = ElementFlow.FromChart(bodyId, sceneMetadata["revision"]?.ToString());
             model.UsesDonorTopology = sceneMetadata?["body_shape_research"]?["schema"]?.GetValue<string>() ==
                 "uohd-body-donor-standard65-v1";
             if (model.IsCreature && sceneMetadata?["run_action"] is JsonValue runAction &&
@@ -757,6 +837,9 @@ namespace GUO.Renderer.Uohd.Skeletal
                 model.Camera.Elevation = (float)sceneExtras["elevation_degrees"].GetValue<double>() * MathF.PI / 180f;
                 model.Camera.PixelsPerMeter = (float)sceneExtras["pixels_per_meter"].GetValue<double>();
                 model.Camera.PlacementX = (float)(sceneExtras["placement_px"]?.GetValue<double>() ?? 0);
+                model.Camera.PlacementY = (float)(sceneExtras["placement_y_px"]?.GetValue<double>() ?? 0);
+                if (!float.IsFinite(model.Camera.PlacementY) || MathF.Abs(model.Camera.PlacementY) > 64)
+                    throw new InvalidDataException("Invalid vertical sprite registration");
                 if (model.Camera.PlacementX == 0 && sceneMetadata?["revision"]?.GetValue<string>() == "horses_v3")
                     model.Camera.PlacementX = 1;
                 if (!(model.Camera.PixelsPerMeter > 0) || !float.IsFinite(model.Camera.PixelsPerMeter) ||

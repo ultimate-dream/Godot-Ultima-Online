@@ -417,6 +417,17 @@ internal sealed partial class WorldView
             float angle = _mode == WorldProjection.Dimetric ? MathF.PI / 6 : calibration.Elevation;
             var head = Screen(projection.Place(Vector3.Up));
             Check((foot - head).DistanceTo(new(0, pixels * MathF.Cos(angle))) < .08f, "mobile projection height");
+            var baseProjection = new MobileProjection(this, calibration, _target, _target, broadBase: true);
+            foreach (var side in new[] { _back, -_back, _right, -_right })
+            {
+                var point = baseProjection.Place(side);
+                Check(MathF.Abs(point.Y) < 1e-5f, "mobile base on terrain plane");
+                if (_mode == WorldProjection.Perspective)
+                    Check(point.DistanceTo(side) < 1e-5f, "mobile base follows world lens");
+                else
+                    Check((Screen(point) - Screen(projection.Place(side))).DistanceTo(new(0, inset * pixels / Pixels)) < .08f,
+                        "parallel base retains sprite footprint without walking inset");
+            }
             bool edge = false, solid = false;
             foreach (var surface in _skins.Values)
             {

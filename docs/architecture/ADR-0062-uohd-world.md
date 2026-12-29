@@ -93,7 +93,11 @@ Project standing characters with the rig's calibrated elevation and pixel
 placement. Use 30 degrees for dimetric. Perspective scales the figure at
 the foot anchor. Apply the inverse map stretch and retain depth along
 each camera ray. Seated poses stay in physical space for chair and wheel
-contact. Evaluate the rig light in camera space, resolve ordinary tints
+contact. The Water Elemental pool and Reaper roots span several tiles.
+Keep these rigs on the world floor without the walking sprite inset.
+In perspective use the full world lens. In parallel views scale depth along
+the floor and height separately to preserve the original art proportions.
+Evaluate the rig light in camera space, resolve ordinary tints
 to RGB555 and keep painted skin at full precision. The day and night
 cycle and nearby lamps still modulate this result.
 
@@ -205,6 +209,14 @@ mesh still lights the ground. Terrain uses padded mipmapped cells, with
 one material across level and sloping tiles. Models prefer full BC1 pages
 with authored mipmaps. A page with cutouts also carries a compressed
 black-and-white coverage texture because some backends decode BC1 as RGB.
+On matching creature charts, pass the visible triangle's bind-space
+coordinates and a 24 Hz phase through CUSTOM0. Apply ClassicUO's elemental
+color before coverage and hue resolution. The CPU cuts flame plumes before
+depth testing so the same gaps affect picking and shadows. Blade spirit
+rotors sample their walk loop independently of the root action and keep
+their initial phase across turns. These effects use the existing skeletal
+mobile option and leave replacement charts alone.
+
 Unsupported characters use point-sampled sprites.
 In perspective the sprite and its pick plane follow camera pitch together.
 Custom join repairs, animated mesh sequences,

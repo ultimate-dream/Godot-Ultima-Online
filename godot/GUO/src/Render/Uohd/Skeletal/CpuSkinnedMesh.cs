@@ -165,6 +165,13 @@ namespace GUO.Renderer.Uohd.Skeletal
             return variant;
         }
 
+        internal CpuSkinnedMesh WithScaledNormals()
+        {
+            var copy = (CpuSkinnedMesh)MemberwiseClone();
+            copy.InverseTransposeNormals = true;
+            return copy;
+        }
+
         internal CpuSkinnedMesh WithBaseColorGain(Vector3 gain, IReadOnlyDictionary<string, Vector3> palette = null)
         {
             if (BaseColorTexture == null)
@@ -950,9 +957,19 @@ namespace GUO.Renderer.Uohd.Skeletal
         internal float[] Gloss;
         internal Vector3 LightHalf;
 
-        internal void Light(Matrix4x4 view, Vector3[] directions, bool folds)
+        internal void Light(Matrix4x4 view, Vector3[] directions, bool folds, bool intrinsic = false)
         {
             var positions = Positions;
+            if (intrinsic)
+            {
+                // The flow material uses the atlas as fuel. Neither a directional
+                // lobe nor an occlusion map should darken its temperature.
+                ShadedRgb ??= new Vector3[positions.Length];
+                ShadedGrey ??= new byte[positions.Length];
+                Array.Fill(ShadedRgb, Vector3.One);
+                Array.Clear(ShadedGrey);
+                return;
+            }
             ShadingParameters sh = Shading;
             float az = sh.LightAzimuth * MathF.PI / 180f, el = sh.LightElevation * MathF.PI / 180f;
             var light = new Vector3(MathF.Sin(az) * MathF.Cos(el), MathF.Sin(el), MathF.Cos(az) * MathF.Cos(el));

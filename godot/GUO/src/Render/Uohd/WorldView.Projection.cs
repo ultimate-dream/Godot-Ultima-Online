@@ -14,27 +14,40 @@ internal sealed partial class WorldView
         internal readonly float Elevation;
         private readonly Vector3 _center, _right, _back, _up, _toward;
         private readonly float _placement, _sin, _cos, _inverseDistance;
-        private readonly bool _physical;
+        private readonly bool _physical, _parallelBase;
 
-        internal MobileProjection(WorldView world, ImpostorCamera camera, Vector3 center, Vector3 origin)
+        internal MobileProjection(WorldView world, ImpostorCamera camera, Vector3 center, Vector3 origin,
+            bool broadBase = false)
         {
             // Rasterize in actor-local space. Adding then subtracting a large
             // map coordinate can move samples across an outline or a cuff.
             _center = center - origin;
             _right = world._right;
             _back = world._back;
-            _physical = world.Resting;
+            _physical = world.Resting || broadBase;
             Elevation = world._mode == WorldProjection.Dimetric ? MathF.PI / 6 :
                 _physical && world._mode == WorldProjection.Perspective ? Mathf.DegToRad(world._pitch) : camera.Elevation;
             (_sin, _cos) = MathF.SinCos(Elevation);
             _placement = camera.PlacementX / Pixels;
+            if (_physical)
+            {
+                _parallelBase = broadBase && !world.Resting && world._mode != WorldProjection.Perspective;
+                if (_parallelBase)
+                {
+                    _center += _right * _placement;
+                    if (world._mode == WorldProjection.Dimetric) _sin *= 2;
+                }
+                return;
+            }
             Basis inverse = world._stretch.Inverse();
             _up = inverse * world._camera.Basis.Y;
             _toward = inverse * world._camera.Basis.Z;
             // The native parallel renderer anchors walking art three pixels
             // above the tile centre. The perspective sprite sheet undoes it.
-            if (!_physical && world._mode != WorldProjection.Perspective)
+            if (world._mode != WorldProjection.Perspective)
                 _center += _up * (3f / Pixels);
+            if (world._mode == WorldProjection.Classic)
+                _center -= _up * (camera.PlacementY / Pixels);
             if (world._mode == WorldProjection.Perspective)
             {
                 var ray = world._camera.Position + world._target - center;
@@ -45,7 +58,16 @@ internal sealed partial class WorldView
 
         internal Vector3 Place(Vector3 offset)
         {
-            // Seated poses must stay registered to the chair or helm.
+            // In parallel views retain the sprite silhouette by scaling along
+            // the floor and vertically, never rotating the floor into the air.
+            // Map steps are 1:1 or 2:1, with a fixed four pixels per UO Z.
+            if (_parallelBase)
+            {
+                float along = offset.Dot(_back);
+                offset += _back * (along * (_sin - 1));
+                offset.Y *= _cos;
+            }
+            // Seated poses and broad footprints follow the actual world lens.
             if (_physical) return _center + offset;
             float forward = offset.Dot(_back);
             float x = offset.Dot(_right) + _placement;

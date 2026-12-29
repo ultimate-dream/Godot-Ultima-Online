@@ -36,10 +36,16 @@ internal sealed partial class WorldView
     private float _seatLift;
     private readonly Dictionary<uint, Stride> _strides = new();
     private readonly record struct Stride(Vector3 Position, float Phase, int Seen);
+    private readonly Dictionary<uint, (BladeClock Clock, int Seen)> _bladeClocks = new();
+    private uint _creatureTicks;
 
     private void BeginModels()
     {
         _modelCount = _gearCount = 0;
+        _creatureTicks = Time.Ticks;
+#if DEBUG
+        if (Host.UohdShot.FreezeCreatures) _creatureTicks = 0;
+#endif
         foreach (var surface in _skins.Values) surface.Reset();
         _useModels = ProfileManager.CurrentProfile.UohdMobileModels;
         if (!_useModels || _white != null) return;
@@ -75,6 +81,8 @@ internal sealed partial class WorldView
             if (!_live.Contains(texture)) { texture.Dispose(); _atlases.Remove(source); }
         foreach (var (serial, state) in _strides)
             if (state.Seen != _frame) _strides.Remove(serial);
+        foreach (var (serial, state) in _bladeClocks)
+            if (state.Seen != _frame) _bladeClocks.Remove(serial);
         foreach (var (serial, state) in _seats)
             if (state.Seen != _frame) _seats.Remove(serial);
     }
@@ -190,6 +198,19 @@ internal sealed partial class WorldView
             return false;
         }
 
+        BladeSpin spin = default;
+        if (mobile.Graphic == 574 && !mobile.IsDead)
+        {
+            _bladeClocks.TryGetValue(mobile.Serial, out var clock);
+            // FineFacing has no camera turn. Art heading zero is fine heading
+            // six. Only the first sighting seeds the rotors from the facing.
+            spin = BladeSpin.For(body, ref clock.Clock, _creatureTicks, facing - 6, clip);
+            if (spin.Cycle != null)
+            {
+                _bladeClocks[mobile.Serial] = (clock.Clock, _frame);
+                facing = 6;
+            }
+        }
         _actorCenter += _restShift;
         // glTF +Z faces the classic camera at fine heading 6 (south-east).
         float turn = (8 - facing - _pivot) * MathF.PI / 8;
@@ -248,7 +269,8 @@ internal sealed partial class WorldView
         }
         var key = new MobilePixels.Key(body, mount, action, frame, mountAction, mountFrame, facing, viewYaw, _mode,
             mobile.Hue, saddle?.Hue ?? 0, highlight, !_atHelm && mobile.FindItemByLayer(Layer.TwoHanded) is { ItemData.IsLight: true }, helm);
-        bool reusable = !body.IsCreature && flight.Action == 0 && !mobile.Flight.Active && !jumping && !loop && (!Resting && !aboard || helm.Boat != 0);
+        bool reusable = !body.IsCreature && spin.Cycle == null && flight.Action == 0 && !mobile.Flight.Active &&
+            !jumping && !loop && (!Resting && !aboard || helm.Boat != 0);
         if (_pixels.Begin(this, mobile, key, reusable, out int height))
             return FinishPose(mobile, height, true);
         _seatLift = 0;
@@ -286,16 +308,18 @@ internal sealed partial class WorldView
             foreach (var gear in _outfit)
                 if (gear.Layer is 1 or 2 && gear.Model.HeldMotion is { } motion && motion.Matches(body, action))
                     clip = motion.Apply(clip, body, action);
-        Pose(body, action, frame, loop, ref _globals, clip);
+        Pose(body, action, frame, loop, ref _globals, clip, spin);
         if (flightClips) PoseFlight(body, flight);
         else if (mobile.WearingAngelWings && flight.Action != 0)
             AngelWings.Bank(body.Skeleton, _globals, flight, false);
+        float basePlant = 0;
         if (body.IsCreature && !aboard && !mobile.IsDead && !jumping && mobile.World.Map != null)
         {
             float plant = CreaturePlant.Weight(flight, mobile.Flight.Active, mobile.FlightMotion.Perched);
             if (plant > 0)
             {
                 _ground.Capture(mobile, body, false);
+                if (body.BroadBase) basePlant = plant;
                 CreaturePlant.Apply(body, _ground, _locals, _globals, mobile.Steps.Count != 0 || mobile.AnimationFromServer, plant);
             }
         }
@@ -316,7 +340,7 @@ internal sealed partial class WorldView
         ushort bodyHue = (ushort)(mobile.Hue & 0x7fff);
         bool partial = highlight == 0 && (mobile.Hue & 0x8000) != 0 && (bodyHue != 0 || body.DefaultHue == 0);
         Submit(mobile, body, body, action, frame, loop, center, basis, lightView, -1,
-            highlight != 0 ? highlight : body.EffectiveHue(bodyHue), partial, false, ref top);
+            highlight != 0 ? highlight : body.EffectiveHue(bodyHue), partial, false, ref top, basePlant);
         BeginCloth(body, action);
         // Fit leg and torso layers before any garment that uses them for support.
         for (int pass = 0; pass < 4; pass++)
@@ -435,24 +459,28 @@ internal sealed partial class WorldView
         }
     }
 
-    private void Pose(GltfModel model, byte action, float frame, bool loop, ref Matrix[] globals, Clip clip = null)
+    private void Pose(GltfModel model, byte action, float frame, bool loop, ref Matrix[] globals, Clip clip = null, BladeSpin spin = default)
     {
         var rig = model.Skeleton;
         if (_locals.Length < rig.Names.Length) _locals = new Matrix[rig.Names.Length];
         if (globals.Length < rig.Names.Length) globals = new Matrix[rig.Names.Length];
         (clip ?? model.Clips[action]).Sample(rig, frame, _locals, loop);
         BlendSeat(model, _locals);
+        if (spin.Cycle != null) spin.Apply(rig, _locals, globals);
         rig.Globals(_locals, globals);
     }
 
     private void Submit(Mobile mobile, GltfModel body, GltfModel model, byte action, float frame, bool loop,
-        Vector3 center, Basis basis, Matrix view, int layerIndex, ushort hue, bool partial, bool upright, ref float top)
+        Vector3 center, Basis basis, Matrix view, int layerIndex, ushort hue, bool partial, bool upright, ref float top, float basePlant = 0)
     {
         var hueVector = ShaderHueTranslator.GetHueVector(hue, partial, 1f);
         bool emitter = layerIndex >= 0 && _outfit[layerIndex].Layer == (int)Layer.TwoHanded
             && mobile.FindItemByLayer(Layer.TwoHanded) is { ItemData.IsLight: true };
         float scale = body.Camera.PixelsPerMeter / Pixels;
-        var projection = new MobileProjection(this, body.Camera, center, _actorCenter);
+        // The pool and the Reaper's root plate have contacts spanning several
+        // tiles. Detect their rigs so palette aliases share the same grounding.
+        bool broadBase = body.BroadBase;
+        var projection = new MobileProjection(this, body.Camera, center, _actorCenter, broadBase);
         var up = _stretch.Transposed() * _camera.Basis.Y;
         view *= Matrix.CreateRotationX(projection.Elevation);
         model.Clips.TryGetValue(action, out var clip);
@@ -489,11 +517,12 @@ internal sealed partial class WorldView
             if (layerIndex >= 0) FitCloth(body, mesh, _outfit[layerIndex], action, frame);
             if (posed) _posedSurface.Apply(_positions, mesh.Indices, _poseInset);
             bool folds = layerIndex >= 0 && _outfit[layerIndex].Layer == (int)Layer.Cloak && mesh.ClosedShell;
-            mesh.Light(view, _directions, folds);
+            var flow = layerIndex == -1 ? body.Flow.ForSurface(mesh.BaseColorTexture != null, _creatureTicks) : default;
+            mesh.Light(view, _directions, folds, flow.CutsFlames);
             Texture2D atlas = Atlas(mesh);
-            if (!_skins.TryGetValue((atlas, false), out var surface))
+            if (!_skins.TryGetValue((atlas, flow.CutsFlames), out var surface))
             {
-                var material = Material(atlas);
+                var material = Material(atlas, flow.Translucent);
                 material.SetShaderParameter("mobile", true);
                 if (mesh.BaseColorTexture is { Specular: not null } source)
                 {
@@ -502,7 +531,7 @@ internal sealed partial class WorldView
                     material.SetShaderParameter("mobile_finish", new Vector2(mesh.Shading.Specular, source.SpecularFactor));
                     material.SetShaderParameter("mobile_normal_mapped", source.PackedNormals);
                 }
-                surface = Surface(_skins, atlas);
+                surface = Surface(_skins, atlas, flow.CutsFlames);
             }
             var skin = mesh.SkinDetail;
             int count = folds ? mesh.Indices.Length : skin?.Vertices.Length ?? n;
@@ -511,6 +540,10 @@ internal sealed partial class WorldView
             {
                 int i = folds ? mesh.Indices[vertex] : skin == null ? vertex : skin.Vertices[vertex].Vertex;
                 var p = _positions[i];
+                if (flow.Translucent)
+                    p += flow.Drift(mesh.Positions[i], mesh.JointNames[mesh.Joints[i * mesh.Influences]],
+                        flow.Tick * (MathF.Tau / 48));
+                if (basePlant > 0) p.Y += basePlant * _ground.BaseLift(p);
                 var normal = _directions[i];
                 var point = projection.Place(basis * new Vector3(p.X, p.Y, p.Z) * scale);
                 top = MathF.Max(top, point.Dot(up));
@@ -542,9 +575,9 @@ internal sealed partial class WorldView
                 for (int i = 0; i < indices.Length; i += 3)
                     mesh.Culled[i / 3] |= _cuffs.ClipsTriangle(mesh.Positions[indices[i]],
                         mesh.Positions[indices[i + 1]], mesh.Positions[indices[i + 2]]);
-            var mode = new Vector2(hueVector.X, hueVector.Y + (emitter ? 4 : 0) + (model.IsAnimal ? 16 : 0));
+            var mode = new Vector2(hueVector.X, hueVector.Y + (flow.CutsFlames ? 8 : emitter ? 4 : 0) + (model.IsAnimal ? 16 : 0));
             _pixels.Resolve(surface, mesh, indices, folds, layerIndex, mode, model.IsAnimal, body.UsesDonorTopology,
-                scale, layer, _anatomy);
+                scale, layer, _anatomy, flow);
         }
     }
 

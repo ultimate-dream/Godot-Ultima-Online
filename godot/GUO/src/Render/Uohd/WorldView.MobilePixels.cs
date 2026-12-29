@@ -69,6 +69,9 @@ internal sealed partial class WorldView
         private CpuSkinnedMesh _bodyMesh;
         private float[] _allowance = [];
         private int[] _index = [];
+        // Only creature layers carry a bind-space field. Keep this out of
+        // the cached player and equipment pixel records.
+        private Vector4[] _flow = [];
         private readonly List<Pixel> _visible = new();
         private readonly record struct Pixel(int Id, WorldSurface Surface, Vector3 Normal, Vector2 Uv,
             Color Tint, Vector2 Hue, int Priority, float Depth);
@@ -208,11 +211,16 @@ internal sealed partial class WorldView
         }
 
         internal void Resolve(WorldSurface surface, CpuSkinnedMesh mesh, int[] indices, bool folds,
-            int slot, Vector2 hue, bool animal, bool donor, float scale, int layer, GarmentCoverage anatomy)
+            int slot, Vector2 hue, bool animal, bool donor, float scale, int layer, GarmentCoverage anatomy, ElementFlow flow)
         {
             int x0 = Math.Max(0, _left), y0 = Math.Max(0, _top);
             int x1 = Math.Min(Size, _rightEdge), y1 = Math.Min(Size, _bottom);
             if (x1 <= x0 || y1 <= y0) return;
+            if (flow.Active)
+            {
+                int limit = _visible.Count + (x1 - x0) * (y1 - y0);
+                if (_flow.Length < limit) Array.Resize(ref _flow, limit + limit / 4);
+            }
             Plane plane = slot == -2 ? _mount : slot == -1 ? _body : _gear;
             int stride = _samples * _samples;
             var half = mesh.LightHalf;
@@ -238,7 +246,7 @@ internal sealed partial class WorldView
                 if (mesh.Culled[j / 3]) continue;
                 Raster(plane, j / 3 + 1, _vertices[folds ? j : indices[j]].Point,
                     _vertices[folds ? j + 1 : indices[j + 1]].Point,
-                    _vertices[folds ? j + 2 : indices[j + 2]].Point);
+                    _vertices[folds ? j + 2 : indices[j + 2]].Point, mesh, flow);
             }
             if (!box) Filter(plane, slot, _samples == 2 ? Box2 : animal
                 ? (_samples == 4 ? Animal4 : Animal8) : (_samples == 4 ? Human4 : Human8));
@@ -280,6 +288,7 @@ internal sealed partial class WorldView
                     float depth = float.NegativeInfinity, grey = 0, gloss = 0;
                     Vector3 normal = default;
                     Vector2 uv = default;
+                    System.Numerics.Vector3 bind = default;
                     bool painted = false;
                     int hits = 0, winner = 0;
                     for (int i = offset; i < offset + stride; i++)
@@ -311,6 +320,9 @@ internal sealed partial class WorldView
                         normal = a.Normal * w + b.Normal * u + c.Normal * v;
                         // Keep UVs on one triangle at paint seams.
                         uv = a.Uv * w + b.Uv * u + c.Uv * v;
+                        if (flow.Active)
+                            bind = mesh.Positions[indices[j]] * w + mesh.Positions[indices[j + 1]] * u +
+                                mesh.Positions[indices[j + 2]] * v;
                     }
                     if (hits == 0) continue;
                     if (box) coverage = hits * .25f;
@@ -324,6 +336,11 @@ internal sealed partial class WorldView
                         if (old.Priority > priority || old.Priority == priority && old.Depth >= depth) continue;
                     }
                     var mode = hue;
+                    if (flow.Active)
+                    {
+                        mode.Y += 64;
+                        _flow[previous >= 0 ? previous : _visible.Count] = new Vector4(bind.X, bind.Y, bind.Z, flow.Code);
+                    }
                     if (painted)
                     {
                         // One painted sample makes this an eight-bit pixel. For
@@ -361,7 +378,7 @@ internal sealed partial class WorldView
             }
         }
 
-        private void Raster(Plane plane, int face, Vector3 a, Vector3 b, Vector3 c)
+        private void Raster(Plane plane, int face, Vector3 a, Vector3 b, Vector3 c, CpuSkinnedMesh mesh, ElementFlow flow)
         {
             int S = _samples;
             b -= a;
@@ -383,7 +400,17 @@ internal sealed partial class WorldView
                     if (u < 0 || v < 0 || u + v > 1) continue;
                     float z = a.Z + u * b.Z + v * c.Z;
                     ref var s = ref plane.Data[row + x / S * S * S + x % S];
-                    if (s.Face == 0 || z > s.Z) s = new Sample { Face = face, Z = z, U = u, V = v };
+                    if (s.Face != 0 && z <= s.Z) continue;
+                    if (flow.CutsFlames)
+                    {
+                        int j = (face - 1) * 3;
+                        int i0 = mesh.Indices[j], i1 = mesh.Indices[j + 1], i2 = mesh.Indices[j + 2];
+                        var chart = mesh.BaseColorTexture.Uv;
+                        float w = 1 - u - v;
+                        if (chart[i0].X * w + chart[i1].X * u + chart[i2].X * v >= .5f &&
+                            flow.Discard(mesh.Positions[i0] * w + mesh.Positions[i1] * u + mesh.Positions[i2] * v)) continue;
+                    }
+                    s = new Sample { Face = face, Z = z, U = u, V = v };
                 }
             }
         }
@@ -460,8 +487,10 @@ internal sealed partial class WorldView
             var right = _inverse * _right;
             var down = _inverse * _down;
             var toward = _inverse * _toward;
-            foreach (ref readonly var pixel in CollectionsMarshal.AsSpan(cached ? _current.Pixels : _visible))
+            var pixels = CollectionsMarshal.AsSpan(cached ? _current.Pixels : _visible);
+            for (int index = 0; index < pixels.Length; index++)
             {
+                ref readonly var pixel = ref pixels[index];
                 _index[pixel.Id] = 0;
                 float step = (1 - pixel.Depth * _inverseDistance) / (Pixels * _resolution);
                 Vector3 dx = right * step, dy = down * step;
@@ -480,6 +509,7 @@ internal sealed partial class WorldView
                 surface.Vertex(p + dy, normal, pixel.Uv, pixel.Hue);
                 surface.Vertex(p + dx + dy, normal, pixel.Uv, pixel.Hue);
                 for (int i = 0; i < 4; i++) surface.Tint(pixel.Tint);
+                if (((int)pixel.Hue.Y & 64) != 0) surface.FlowQuad(_flow[index]);
                 surface.Quad(start);
             }
             _visible.Clear();
