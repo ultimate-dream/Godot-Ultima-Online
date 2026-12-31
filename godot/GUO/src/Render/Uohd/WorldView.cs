@@ -49,6 +49,8 @@ internal sealed partial class WorldView : IDisposable
     };
     private readonly List<OmniLight3D> _lights = new();
     private readonly List<Source> _sources = new();
+    private readonly Comparison<Source> _compareLights;
+    private static readonly StringName DaylightParameter = new("daylight");
     private readonly HashSet<Texture2D> _live = new();
     private readonly List<Texture2D> _unused = new();
     private readonly Dictionary<Texture2D, ShaderMaterial> _materials = new();
@@ -74,6 +76,7 @@ internal sealed partial class WorldView : IDisposable
 
     internal WorldView(Node host)
     {
+        _compareLights = CompareLights;
         _lightData.SetImage(_lightImage);
         host.AddChild(_viewport);
         _viewport.AddChild(_root);
@@ -268,27 +271,32 @@ internal sealed partial class WorldView : IDisposable
         material.SetShaderParameter("light_data", _lightData);
         if (_lightAtlas != null) material.SetShaderParameter("light_atlas", _lightAtlas);
         material.SetShaderParameter("shaded", _shaded);
-        material.SetShaderParameter("daylight", _daylight);
+        material.SetShaderParameter(DaylightParameter, _daylight);
         _materials.Add(texture, material);
         return material;
     }
 
+    // Height above a town must not collapse all the distance differences
+    // between its lamps. Prioritize the ground footprint while flying.
+    private float LightDistanceSquared(Source source)
+    {
+        var delta = source.Point - _target;
+        if (source.Carried && delta.LengthSquared() < 6) return 0;
+        if (_flightScenery) delta.Y = 0;
+        return delta.LengthSquared();
+    }
+
+    private int CompareLights(Source a, Source b)
+    {
+        int result = LightDistanceSquared(a).CompareTo(LightDistanceSquared(b));
+        return result != 0 ? result : a.Point.X != b.Point.X ? a.Point.X.CompareTo(b.Point.X) : a.Point.Z.CompareTo(b.Point.Z);
+    }
+
     private void Illuminate()
     {
-        // Height above a town must not collapse all the distance differences
-        // between its lamps. Prioritize the ground footprint while flying.
-        float Distance(Source source)
-        {
-            var delta = source.Point - _target;
-            if (source.Carried && delta.LengthSquared() < 6) return 0;
-            if (_flightScenery) delta.Y = 0;
-            return delta.LengthSquared();
-        }
-        _sources.Sort((a, b) =>
-        {
-            int result = Distance(a).CompareTo(Distance(b));
-            return result != 0 ? result : a.Point.X != b.Point.X ? a.Point.X.CompareTo(b.Point.X) : a.Point.Z.CompareTo(b.Point.Z);
-        });
+        if (_shaded && _mode == WorldProjection.Perspective && _sources.Count != 0)
+            CullPerspectiveLights();
+        _sources.Sort(_compareLights);
         // Bounce light is secondary. Reserve at least three quarters of
         // the atlas for lamps, and fade the last windows out before eviction.
         int windows = 0, kept = 0;
@@ -298,7 +306,7 @@ internal sealed partial class WorldView : IDisposable
             var source = _sources[i];
             if (source.WindowAxis != 0 && ++windows > MaxLights / 4)
             {
-                windowCutoff = Math.Min(windowCutoff, MathF.Sqrt(Distance(source)));
+                windowCutoff = Math.Min(windowCutoff, MathF.Sqrt(LightDistanceSquared(source)));
                 continue;
             }
             _sources[kept++] = source;
@@ -309,14 +317,14 @@ internal sealed partial class WorldView : IDisposable
         // hand stays at full strength even in a crowded room.
         if (count > 0 && (_sources.Count > count || float.IsFinite(windowCutoff)))
         {
-            float globalLimit = _sources.Count > count ? MathF.Sqrt(Distance(_sources[count])) : float.PositiveInfinity;
+            float globalLimit = _sources.Count > count ? MathF.Sqrt(LightDistanceSquared(_sources[count])) : float.PositiveInfinity;
             for (int i = 0; i < count; i++)
             {
                 var s = _sources[i];
-                if (s.Carried && Distance(s) == 0) continue;
+                if (s.Carried && LightDistanceSquared(s) == 0) continue;
                 float cutoff = s.WindowAxis == 0 ? globalLimit : Math.Min(globalLimit, windowCutoff);
                 if (!float.IsFinite(cutoff)) continue;
-                float margin = cutoff - MathF.Sqrt(Distance(s));
+                float margin = cutoff - MathF.Sqrt(LightDistanceSquared(s));
                 float weight = Mathf.SmoothStep(0, Math.Min(3, Math.Max(.1f, cutoff * .2f)), margin);
                 _sources[i] = s with { Energy = s.Energy * weight };
             }
@@ -336,8 +344,11 @@ internal sealed partial class WorldView : IDisposable
                 _root.AddChild(lamp);
                 _lights.Add(lamp);
             }
-            _lights[i].Visible = i < count;
-            if (i >= count) continue;
+            // Ties at the budget boundary can fade a source all the way
+            // out. Keep its row, but don't render an invisible shadow map.
+            bool active = i < count && _sources[i].Energy > 0;
+            if (_lights[i].Visible != active) _lights[i].Visible = active;
+            if (!active) continue;
             var source = _sources[i];
             var light = _lights[i];
             light.Position = source.Point;

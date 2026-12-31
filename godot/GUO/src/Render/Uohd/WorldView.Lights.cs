@@ -83,7 +83,7 @@ internal sealed partial class WorldView
         if (ambient != _daylight)
         {
             _daylight = ambient;
-            foreach (var material in _materials.Values) material.SetShaderParameter("daylight", ambient);
+            foreach (var material in _materials.Values) material.SetShaderParameter(DaylightParameter, ambient);
         }
         return cycle;
     }
@@ -256,6 +256,29 @@ internal sealed partial class WorldView
     // Cover the full cylinder from the fixture's base to its flame, including
     // the projection stretch. The shader removes Godot's radial fade.
     private float LightRange(Source source) => (source.Reach + source.Flame) * _stretch.Y.Y * 1.1f;
+
+    // Test the entire light pool, not just the flame. An offscreen lamp
+    // can still cast a visible shadow through a window. Allow two more
+    // tiles for camera movement before a pool comes into view.
+    private void CullPerspectiveLights()
+    {
+        var view = _camera.Basis.Transposed();
+        var eye = _target + _camera.Position; // perspective has no projection stretch
+        float tanY = MathF.Tan(Mathf.DegToRad(_camera.Fov * .5f));
+        float tanX = tanY * _viewport.Size.Aspect();
+        int kept = 0;
+        for (int i = 0; i < _sources.Count; i++)
+        {
+            var s = _sources[i];
+            var p = view * (s.Point - eye);
+            float radius = s.Reach + Math.Abs(s.Flame) + 2;
+            float depth = radius - p.Z;
+            if (depth <= 0 || Math.Abs(p.X) > depth * tanX + radius ||
+                Math.Abs(p.Y) > depth * tanY + radius) continue;
+            _sources[kept++] = s;
+        }
+        _sources.RemoveRange(kept, _sources.Count - kept);
+    }
 
     private void UploadLights(int count)
     {

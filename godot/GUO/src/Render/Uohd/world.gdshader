@@ -373,7 +373,11 @@ mat3 light_basis(int row) {
 
 void light() {
     int sky_row = textureSize(light_data, 0).y - 1;
-    mat3 stretch = light_basis(sky_row - 1);
+    // Only the two parallel lenses stretch the map. The perspective
+    // camera already supplies physical coordinates for both lighting paths.
+    bool parallel_view = PROJECTION_MATRIX[3][3] != 0.0;
+    mat3 stretch = mat3(1.0);
+    if (parallel_view) stretch = light_basis(sky_row - 1);
     vec3 n = normalize(stretch * mat3(INV_VIEW_MATRIX) * NORMAL);
     vec3 gain = vec3(0.0);
     if (LIGHT_IS_DIRECTIONAL) {
@@ -386,16 +390,18 @@ void light() {
             facing += 0.5 * wrap * wrap;
         }
         gain = direct * (facing * ATTENUATION);
-    } else {
+    } else if (ATTENUATION > 0.0) {
         int row = int(round(LIGHT_COLOR.r / PI));
         vec4 source = texelFetch(light_data, ivec2(0, row), 0);
-        vec4 rect = texelFetch(light_data, ivec2(1, row), 0);
         vec4 params = texelFetch(light_data, ivec2(2, row), 0);
-        vec3 delta = light_basis(0) * scene_point - source.xyz;
+        vec3 point = scene_point;
+        if (parallel_view) point = light_basis(0) * point;
+        vec3 delta = point - source.xyz;
         vec3 away = delta;
         away.y -= clamp(delta.y, -source.w, 0.0);
         float dist = length(away);
-        if (dist < params.x && ATTENUATION > 0.0) {
+        if (dist < params.x) {
+            vec4 rect = texelFetch(light_data, ivec2(1, row), 0);
             float across = length(away.xz);
             vec2 ground = across > 0.001 ? away.xz * (dist / across) : vec2(0.707107 * dist);
             vec2 offset = 22.0 * vec2(ground.x - ground.y, ground.x + ground.y);
